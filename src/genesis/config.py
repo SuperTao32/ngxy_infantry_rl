@@ -5,8 +5,9 @@ env_cfg.recovery / jump / terrain_cross 分别配置恢复、跳跃和越障，�
 
 import math
 
-from assets.robot.wheelbipeV14_2.gas_spring import (
+from assets.robot.gas_spring import (
     GAS_SPRING_DAMPING,
+    GAS_SPRING_JOINT_NAMES,
     GAS_SPRING_MAX_COMPRESSION,
     GAS_SPRING_PRELOAD_FORCE,
     GAS_SPRING_QUADRATIC_STIFFNESS,
@@ -84,34 +85,36 @@ def get_env_cfg() -> dict:
         "num_actions": 6,
         "num_joints": 4,
         "num_wheels": 2,
-        "robot_mjcf": "assets/robot/wheelbipeV14_2/mjcf/wheelbipeV14_2.xml",
+        # "robot_mjcf": "assets/robot/wheelbipeV14_2/mjcf/wheelbipeV14_2.xml",
+        # "robot_mjcf": "assets/robot/ngxy_infantry_v1/mjcf/model.xml",
+        "robot_mjcf": "assets/robot/ngxy_infantry_v1/mjcf/model_no_gas_spring.xml",
         "default_joint_pos": {
             "left_front1_joint": 0.0,
-            "left_rear1_joint": 0.0,
             "right_front1_joint": 0.0,
+            "left_rear1_joint": 0.0,
             "right_rear1_joint": 0.0,
         },
         # 动作顺序也是 actor 输出顺序，修改后旧 checkpoint 不再兼容。
         "joint_names": [
             "left_front1_joint",
-            "right_front1_joint",
             "left_rear1_joint",
+            "right_front1_joint",
             "right_rear1_joint",
         ],
         "leg_front_joint_names": ["left_front1_joint", "right_front1_joint"],
         "leg_rear_joint_names": ["left_rear1_joint", "right_rear1_joint"],
         "wheel_names": ["left_wheel_joint", "right_wheel_joint"],
         "wheel_link_names": ["left_wheel_link", "right_wheel_link"],
-        "spring_names": ["left_spring2_joint", "right_spring2_joint"],
+        "spring_names": list(GAS_SPRING_JOINT_NAMES),
         "base_link_name": "base_link",
         # 机器人几何与物理参数。
         "wheel_radius": 0.06,
         "gravity_magnitude": 9.81,
         # 虚拟腿仅作为观测和诊断；站立目标使用平地上的实际 base z。
         "leg_upper_link_length": 0.21,
-        "leg_lower_link_length": 0.25,
+        "leg_lower_link_length": 0.2542,
         "upper_links_min_angle": 0.5 * math.pi,
-        # 气弹簧：用 0.054 m 减去滑动关节位移得到压缩行程，由行程计算力。
+        # 气弹簧：用 0.054 m 减去沿伸长方向的位移得到压缩行程，由行程计算力。
         "gas_spring_preload_force": GAS_SPRING_PRELOAD_FORCE,
         "gas_spring_stiffness": GAS_SPRING_STIFFNESS,
         "gas_spring_quadratic_stiffness": GAS_SPRING_QUADRATIC_STIFFNESS,
@@ -359,7 +362,7 @@ def get_curriculum_cfg() -> dict:
                 },
             },
             {
-                "name": "locomotion_rand",
+                "name": "locomotion3",
                 "start_iteration": 2000,
                 "targets": {
                     "recovery": {"probability": 0.20},
@@ -391,53 +394,98 @@ def get_curriculum_cfg() -> dict:
                 },
             },
             {
-                "name": "jump",
+                "name": "rand1",
                 "start_iteration": 4000,
                 "targets": {
-                    "jump": {"probability": 0.25},
-                },
-            },
-            {
-                "name": "terrain_cross",
-                "start_iteration": 8000,
-                "targets": {
-                    "tof": {"enabled": True},
-                    "terrain_weights": {"plane": 0.6, "stairs": 0.1, "slope_down": 0.1, "slope_up": 0.1, "square_wave": 0.1},
-                },
-            },
-            {
-                "name": "terrain_cross_2",
-                "start_iteration": 8500,
-                "targets": {
-                    "tof": {"enabled": True},
-                    "terrain_weights": {
-                        "plane": 0.6,
-                        "stairs": 0.05,
-                        "stairs_up": 0.1,
-                        "slope_down": 0.05,
-                        "slope_up": 0.1,
-                        "square_wave": 0.0,
-                        "platform_ridge_down": 0.1,
+                    "domain_rand": {
+                        "strength": 0.3,
+                    },
+                    "sensor_noise": {
+                        "strength": 0.3,
+                    },
+                    "wheel_slip": {
+                        "strength": 0.3,
                     },
                 },
             },
             {
-                "name": "terrain_cross_3",
-                "start_iteration": 9000,
+                "name": "rand2",
+                "start_iteration": 5000,
                 "targets": {
-                    "tof": {"enabled": True},
-                    "terrain_weights": {
-                        "plane": 0.55,
-                        "stairs": 0.05,
-                        "stairs_up": 0.1,
-                        "slope_down": 0.05,
-                        "slope_up": 0.1,
-                        "platform_ridge_down": 0.1,
-                        "platform_ridge_up": 0.05,
-                        "square_wave": 0.0,
+                    "domain_rand": {
+                        "strength": 0.5,
+                    },
+                    "sensor_noise": {
+                        "strength": 0.5,
+                    },
+                    "wheel_slip": {
+                        "strength": 0.5,
                     },
                 },
             },
+            {
+                "name": "rand3",
+                "start_iteration": 7000,
+                "targets": {
+                    "domain_rand": {
+                        "strength": 0.7,
+                    },
+                    "sensor_noise": {
+                        "strength": 0.7,
+                    },
+                    "wheel_slip": {
+                        "strength": 0.7,
+                    },
+                },
+            },
+            # {
+            #     "name": "jump",
+            #     "start_iteration": 4000,
+            #     "targets": {
+            #         "jump": {"probability": 0.25},
+            #     },
+            # },
+            # {
+            #     "name": "terrain_cross",
+            #     "start_iteration": 8000,
+            #     "targets": {
+            #         "tof": {"enabled": True},
+            #         "terrain_weights": {"plane": 0.6, "stairs": 0.1, "slope_down": 0.1, "slope_up": 0.1, "square_wave": 0.1},
+            #     },
+            # },
+            # {
+            #     "name": "terrain_cross_2",
+            #     "start_iteration": 8500,
+            #     "targets": {
+            #         "tof": {"enabled": True},
+            #         "terrain_weights": {
+            #             "plane": 0.6,
+            #             "stairs": 0.05,
+            #             "stairs_up": 0.1,
+            #             "slope_down": 0.05,
+            #             "slope_up": 0.1,
+            #             "square_wave": 0.0,
+            #             "platform_ridge_down": 0.1,
+            #         },
+            #     },
+            # },
+            # {
+            #     "name": "terrain_cross_3",
+            #     "start_iteration": 9000,
+            #     "targets": {
+            #         "tof": {"enabled": True},
+            #         "terrain_weights": {
+            #             "plane": 0.55,
+            #             "stairs": 0.05,
+            #             "stairs_up": 0.1,
+            #             "slope_down": 0.05,
+            #             "slope_up": 0.1,
+            #             "platform_ridge_down": 0.1,
+            #             "platform_ridge_up": 0.05,
+            #             "square_wave": 0.0,
+            #         },
+            #     },
+            # },
         ],
     }
 

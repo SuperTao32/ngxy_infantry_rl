@@ -17,7 +17,9 @@ from genesis.vis.keybindings import Key, KeyAction, Keybind
 import torch
 from tensordict import TensorDict
 
-from assets.robot.wheelbipeV14_2.gas_spring import (
+from assets.robot.gas_spring import (
+    GAS_SPRING_COMPONENT_JOINT_NAMES,
+    GAS_SPRING_JOINT_NAMES,
     GAS_SPRING_DAMPING,
     GAS_SPRING_MAX_COMPRESSION,
     GAS_SPRING_PRELOAD_FORCE,
@@ -32,7 +34,7 @@ from .robust.randomization_config import normalize_randomization_config
 from .robust.sensor_randomization import SensorRandomizationManager
 from .robust.wheel_slip import WheelSlipRandomizer
 from .sensors.tof import GenesisToF, ToFHistory, ToFSamplingClock, resolve_tof_cfg
-from .utils.gas_spring import gas_spring_force
+from .utils.gas_spring import gas_spring_extension_signs, gas_spring_force
 from .utils.kinematics import compute_leg_angle, compute_leg_length, constrain_leg_targets
 from .utils.tensor_utils import as_gain_tensor, as_range_tensors
 from .terrains.manager import TerrainManager
@@ -123,7 +125,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.gravity_magnitude = float(env_cfg["gravity_magnitude"])
 
         # 气弹簧配置
-        self.spring_names = tuple(env_cfg.get("spring_names", ("left_spring2_joint", "right_spring2_joint")))
+        spring_names = env_cfg.get("spring_names", GAS_SPRING_JOINT_NAMES)
         self.gas_spring_preload_force = float(env_cfg.get("gas_spring_preload_force", GAS_SPRING_PRELOAD_FORCE))
         self.gas_spring_stiffness = float(env_cfg.get("gas_spring_stiffness", GAS_SPRING_STIFFNESS))
         self.gas_spring_quadratic_stiffness = float(env_cfg.get("gas_spring_quadratic_stiffness", GAS_SPRING_QUADRATIC_STIFFNESS))
@@ -339,8 +341,11 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.terrain.bind_entity(self.terrain_entity, device=self.device, dtype=gs.tc_float)
 
         ## 创建索引
+        model_joint_names = {joint.name for joint in self.robot.joints if joint.n_qs == 1}
+        self.spring_names = tuple(name for name in spring_names if name in model_joint_names)
         self.joints_dof_idx = self._joint_dof_indices(joint_names)
         self.springs_dof_idx = self._joint_dof_indices(self.spring_names)
+        self.gas_spring_extension_sign = self.init_base_pos.new_tensor(gas_spring_extension_signs(self.robot, self.spring_names))
         self.wheels_dof_idx = self._joint_dof_indices(wheel_names)
         controlled_names = set((*joint_names, *wheel_names, *self.spring_names))
         self.passive_joint_names = tuple(
@@ -396,7 +401,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             setattr(self, f"gas_spring_{name}", value)
 
         # 初始化joint和dof的初始位置
-        unknown_reset_joints = self.reset_joint_pos.keys() - {joint.name for joint in self.robot.joints if joint.n_qs == 1}
+        unknown_reset_joints = self.reset_joint_pos.keys() - model_joint_names - GAS_SPRING_COMPONENT_JOINT_NAMES
         if unknown_reset_joints:
             raise ValueError(f"Reset positions require named scalar joints: {sorted(unknown_reset_joints)}")
         init_dof_pos_list = []
@@ -433,7 +438,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.measured_leg_length = torch.empty((self.num_envs, 2), dtype=gs.tc_float, device=gs.device)
         self.leg_length = torch.empty((self.num_envs, 2), dtype=gs.tc_float, device=gs.device)
         self.leg_angle = torch.empty((self.num_envs, 2), dtype=gs.tc_float, device=gs.device)
-        self.gas_spring_force = torch.empty((self.num_envs, 2), dtype=gs.tc_float, device=gs.device)
+        self.gas_spring_force = torch.empty((self.num_envs, len(self.spring_names)), dtype=gs.tc_float, device=gs.device)
 
         # 机身与地形真值：供 reward、critic 和诊断使用
         self.base_pos = torch.empty((self.num_envs, 3), dtype=gs.tc_float, device=gs.device)
@@ -679,7 +684,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             "imu_ang_vel": self.imu_ang_vel * self.obs_scales["ang_vel"],  # 3
             "imu_lin_acc": self.imu_lin_acc * self.imu_acc_scale,  # 3，IMU 比力（含重力）
             "projected_gravity": self.projected_gravity,  # 3
-            "joint_pos_offset": (self.measured_joint_pos - self.default_joint_pos) * self.obs_scales["joint_pos"],  # 4
+            "joint_pos": (self.measured_joint_pos - self.default_joint_pos) * self.obs_scales["joint_pos"],  # 4
             "joint_vel": self.measured_joint_vel * self.obs_scales["joint_vel"],  # 4
             "wheel_vel": self.measured_wheel_vel * self.obs_scales["wheel_vel"],  # 2
             "leg_length": self.measured_leg_length * self.obs_scales["leg_length"],  # 2
@@ -696,7 +701,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             "imu_ang_vel": self.true_imu_ang_vel * self.obs_scales["ang_vel"],  # 3
             "imu_lin_acc": self.true_imu_lin_acc * self.imu_acc_scale,  # 3
             "projected_gravity": self.projected_gravity,  # 3
-            "joint_pos_offset": (self.joint_pos - self.default_joint_pos) * self.obs_scales["joint_pos"],  # 4
+            "joint_pos": (self.joint_pos - self.default_joint_pos) * self.obs_scales["joint_pos"],  # 4
             "joint_vel": self.joint_vel * self.obs_scales["joint_vel"],  # 4
             "wheel_vel": self.wheel_vel * self.obs_scales["wheel_vel"],  # 2
             "leg_length": self.leg_length * self.obs_scales["leg_length"],  # 2
@@ -984,6 +989,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
     def _apply_gas_spring_compensation(self):
         """以实际滑动关节位移（m）计算二次拟合力，工作区间外保持边界值。"""
+        if not self.spring_names:
+            return
         spring_pos = self.robot.get_dofs_position(self.springs_dof_idx)
         spring_vel = self.robot.get_dofs_velocity(self.springs_dof_idx)
         force = gas_spring_force(
@@ -994,8 +1001,9 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             quadratic_stiffness=self.gas_spring_quadratic_stiffness,
             damping=self.gas_spring_damping,
             max_compression=self.gas_spring_max_compression,
+            extension_sign=self.gas_spring_extension_sign,
         )
-        self.gas_spring_force.copy_(force)
+        self.gas_spring_force.copy_(self.gas_spring_extension_sign * force)
         self.robot.control_dofs_force(force, self.springs_dof_idx)
 
     def _encoder_truth(self):

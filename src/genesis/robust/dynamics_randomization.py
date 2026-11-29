@@ -5,6 +5,8 @@ import math
 
 import torch
 
+from assets.robot.gas_spring import GAS_SPRING_COMPONENT_JOINT_NAMES
+
 
 GAIN_NAMES = ("joint_kp", "joint_kd", "wheel_kd")
 MOTOR_NAMES = (*GAIN_NAMES, "joint_force_limit", "wheel_force_limit")
@@ -172,6 +174,9 @@ class DynamicsRandomizationManager:
         self.passive_joint_ranges = {}
         cfg = self.config["passive_joints"]
         unknown = set(cfg["overrides"]).difference(names)
+        if unknown & GAS_SPRING_COMPONENT_JOINT_NAMES:
+            model_joints = {joint.name for joint in self.robot.joints}
+            unknown -= GAS_SPRING_COMPONENT_JOINT_NAMES - model_joints
         if unknown:
             raise ValueError(f"passive_joints overrides contain unknown or controlled joints: {sorted(unknown)}")
         if not self.passive_joints_enabled:
@@ -189,6 +194,8 @@ class DynamicsRandomizationManager:
         self.nominal_spring_params = {}
         self.gas_spring_scales = {}
         self.gas_spring_values = {}
+        if num_springs == 0:
+            return
         if params is None:
             if self.gas_spring_enabled:
                 raise ValueError("gas spring randomization requires nominal spring_params")

@@ -2,6 +2,7 @@
 
 import argparse
 from collections import deque
+from dataclasses import replace
 import importlib
 import math
 from pathlib import Path
@@ -15,7 +16,7 @@ else:
 
 
 class ModelResponse:
-    def __init__(self, model, joint_names, actuator_names, initial_state):
+    def __init__(self, model, joint_names, actuator_names, initial_state, q_offsets=None):
         import mujoco
 
         self.model = model
@@ -25,13 +26,14 @@ class ModelResponse:
         self.dq_indices = [model.joint(name).dofadr[0] for name in joint_names]
         self.inputs = [model.actuator(name).id for name in actuator_names]
         self.initial_state = initial_state
+        self.q_offsets = q_offsets if q_offsets is not None else (0.0,) * len(self.q_indices)
 
     def reset(self, measured_angles):
         import mujoco
 
         mujoco.mj_resetData(self.model, self.data)
         if self.initial_state is None:
-            self.data.qpos[self.q_indices] = measured_angles
+            self.data.qpos[self.q_indices] = [q + offset for q, offset in zip(measured_angles, self.q_offsets, strict=True)]
         else:
             mujoco.mj_setState(self.model, self.data, self.initial_state, mujoco.mjtState.mjSTATE_FULLPHYSICS)
 
@@ -54,49 +56,61 @@ class ModelResponse:
 
     def sample(self, torque):
         self.data.ctrl[self.inputs] = torque
-        return (*self.data.qpos[self.q_indices], *self.data.qvel[self.dq_indices])
+        angles = tuple(q - offset for q, offset in zip(self.data.qpos[self.q_indices], self.q_offsets, strict=True))
+        return (*angles, *self.data.qvel[self.dq_indices])
 
 
-def load_models(target, path):
-    import mujoco
+def load_models(target, path, *, model_path=None, initial_state=None):
     from mujoco import sysid
     import numpy as np
 
     prefix = f"{__package__}." if __package__ else ""
     module = importlib.import_module(f"{prefix}{target}.sysid_{target}")
     cfg = module.CFG
+    if model_path is not None:
+        cfg = replace(cfg, model=model_path)
+    if initial_state is not None and target != "wheels":
+        cfg = replace(cfg, initial_state=initial_state)
     channels = TARGET_CHANNELS[target]
     path = path if path is not None else cfg.out / "identified_params.npz"
     if target == "wheels":
         spec = module.load_wheel_spec(cfg)
         joints, actuators = module.WHEEL_JOINTS, module.WHEEL_ACTUATORS
     else:
-        spec = mujoco.MjSpec.from_file(str(cfg.model.resolve()))
-        module.configure_torque_inputs(spec)
-        module.configure_gas_spring(spec, module.SPRING_JOINT)
+        spec = module.load_spec(cfg.model)
         joints, actuators = module.ACTIVE_JOINTS, module.ACTIVE_ACTUATORS
 
-    params = module.build_params(cfg)
-    with np.load(path, allow_pickle=False) as saved:
-        for name, parameter in params.parameters.items():
-            if name not in saved:
-                raise ValueError(f"{path}: missing parameter {name}")
-            value = np.asarray(saved[name], dtype=float)
-            if value.size != 1 or not np.isfinite(value.item()) or value.item() < 0:
-                raise ValueError(f"{path}: {name} must be a finite nonnegative scalar")
-            parameter.value = value.reshape(parameter.value.shape)
-
     original = spec.compile()
-    identified = sysid.apply_param_modifiers_spec(params, spec).compile()
+    q_offsets = None
+    if target == "left_leg":
+        fitted_spec = spec.copy()
+        q_offsets = module.apply_saved_params(cfg, fitted_spec, path)
+    else:
+        params = module.build_params(cfg)
+        with np.load(path, allow_pickle=False) as saved:
+            for name, parameter in params.parameters.items():
+                if name not in saved:
+                    raise ValueError(f"{path}: missing parameter {name}")
+                value = np.asarray(saved[name], dtype=float)
+                if value.size != 1 or not np.isfinite(value.item()) or value.item() < 0:
+                    raise ValueError(f"{path}: {name} must be a finite nonnegative scalar")
+                parameter.value = value.reshape(parameter.value.shape)
+        fitted_spec = sysid.apply_param_modifiers_spec(params, spec.copy())
+    identified = fitted_spec.compile()
     if target != "wheels":
         from tools.sysid.gas_spring import enable_gas_springs
 
         enable_gas_springs(original)
         enable_gas_springs(identified)
     state = None if target == "wheels" else module.make_initial_state(original, cfg.initial_state)
+    identified_state = state
+    if target == "left_leg" and cfg.initialize_from_log:
+        identified_state = module.project_initial_state(identified, state, module.closure_error(original, state))
+    joint_names = [joints[c] for c in channels]
+    actuator_names = [actuators[c] for c in channels]
     responses = tuple(
-        ModelResponse(model, [joints[c] for c in channels], [actuators[c] for c in channels], state)
-        for model in (identified, original)
+        ModelResponse(model, joint_names, actuator_names, initial, offsets)
+        for model, initial, offsets in ((identified, identified_state, q_offsets), (original, state, None))
     )
     signs = tuple(getattr(cfg, f"{channel}_torque_sign") for channel in channels)
     return responses, signs, path
@@ -241,6 +255,8 @@ def main(argv=None):
     parser.add_argument("--port", default=DEFAULT_PORT)
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     parser.add_argument("--params", type=Path, help="辨识脚本生成的 identified_params.npz")
+    parser.add_argument("--model", type=Path, help="目标对应的固定基座 MJCF")
+    parser.add_argument("--initial-state", type=Path, help="腿部模型配套的悬空初态 NPZ")
     parser.add_argument("--window", type=float, default=8, help="曲线的滚动窗口，单位秒")
     parser.add_argument("--max-gap-ms", type=int, default=100, help="力矩可保持的最大帧间隔，超出后开始新段")
     args = parser.parse_args(argv)
@@ -261,7 +277,7 @@ def main(argv=None):
     try:
         if backend_registry.resolve_backend(plt.get_backend())[1] is None:
             raise RuntimeError("实时绘图需要可交互的 Matplotlib 后端和显示窗口")
-        responses, signs, path = load_models(args.target, args.params)
+        responses, signs, path = load_models(args.target, args.params, model_path=args.model, initial_state=args.initial_state)
         comparison = LiveComparison(responses, signs, args.window, args.max_gap_ms)
         with serial.Serial(args.port, args.baud, timeout=0.02) as port:
             print(f"接收 {args.port} @ {args.baud}，辨识参数 {path}", flush=True)

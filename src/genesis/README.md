@@ -18,19 +18,39 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 
 ### 气弹簧
 
-`q` 为 `left_spring2_joint` / `right_spring2_joint` 的滑动位移（m），
-实际压缩行程为 `s = 0.054 - q`。关节零位对应 54 mm 压缩行程，伸腿时 `q` 增大、`s` 减小。
+`q` 为 `left_spring2_joint` / `right_spring2_joint` 的滑动位移（m）。
+新版 `ngxy_infantry_v1` 的两侧滑块沿负轴伸出，压缩行程为 `s = 0.054 + q`，
+施加到滑动关节的力为 `-F`。关节零位对应 54 mm 压缩。
 `s < 0` 时气弹簧力为 0 N。`s ≥ 0` 时取 `x = min(s, 0.0675)`，
-拟合力为 `F = 400 + 368.573*x + 39671.64*x²` N。
-关节零位的标称力约为 535.59 N，行程恰为 0 时为 400 N。
+默认标称力为 `F = 400 + 2857.14*x` N。
+关节零位的标称力约为 554.29 N，压缩行程为 0 时为 400 N。
 机械关节限位由物理求解器按 MJCF 定义处理。
 
 配置中的 `gas_spring_preload_force`、`gas_spring_stiffness`、
 `gas_spring_quadratic_stiffness` 分别对应常数项、一次项和二次项；
-`gas_spring_damping` 默认 0，启用后在 `s ≥ 0` 时额外叠加 `-c*dq`。
+`gas_spring_damping` 默认为 0，启用后在 `s ≥ 0` 时从 `F` 中减去阻尼系数乘以沿伸长方向的速度。
 域随机化支持上述四项，二次项倍率默认固定为 1。
 Genesis 训练/评估与 `tools/sysid/` 的左右腿辨识、悬空静置共用
-`assets/robot/wheelbipeV14_2/gas_spring.py` 中的标称参数。
+`assets/robot/gas_spring.py` 中的标称参数。
+
+### SysID 离线回放与调参
+
+在仓库根目录启动。默认打开 `logs/sysid/left_leg_swing.csv`，界面可切换目录中的其他左腿日志。
+
+```bash
+.venv/bin/python -m tools.sysid.replay
+```
+
+- 在 **SysID replay** 选择 CSV 和起止时间。时间以该文件首帧为 0，**Full log** 将起止时间填回整条日志。用 **Play / Pause** 暂停或继续，用 **Loop** 循环当前片段。
+- 在 **Model parameters** 修改左腿主动、从动、轮轴和气弹簧滑动关节的摩擦、阻尼与 armature。气弹簧可调预载、一次和二次刚度、阻尼、最大压缩行程及滑动关节零位的压缩量。**Apply & replay** 应用编辑值，并从指定片段首帧恢复闭链姿态和速度后重播。
+- **Apply live** 在当前时刻应用关节和气弹簧参数。应用新的零点偏移会从当前片段起点重新初始化，偏移的定义为 `q_model = q_csv + offset`。
+- Genesis 按 500 Hz 推进固定基座左腿，力矩按日志时间插值。曲线叠加实测与仿真角度和角速度，并显示记录的输入力矩及前后关节的 RMSE。参数调整在当前会话内保留，切换日志后可继续使用。
+
+可用 `--log 路径` 打开指定左腿 CSV，或在无图形界面的机器上回放片段并打印 RMSE。
+
+```bash
+.venv/bin/python -m tools.sysid.replay --no-vis --log logs/sysid/left_leg_swing.csv --start 2 --end 4
+```
 
 ### Terrain cross 越障
 

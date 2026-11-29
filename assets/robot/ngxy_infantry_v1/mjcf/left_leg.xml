@@ -1,0 +1,90 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mujoco model="ngxy_infantry_v1_sysid_left_fixed_1m">
+  <compiler angle="radian" meshdir="../meshes/" />
+  <asset>
+    <mesh name="left_front1_link" content_type="model/stl" file="left_front1_link.STL" />
+    <mesh name="left_front2_link" content_type="model/stl" file="left_front2_link.STL" />
+    <mesh name="left_front3_link" content_type="model/stl" file="left_front3_link.STL" />
+    <mesh name="left_front4_link" content_type="model/stl" file="left_front4_link.STL" />
+    <mesh name="left_rear1_link" content_type="model/stl" file="left_rear1_link.STL" />
+    <mesh name="left_rear2_link" content_type="model/stl" file="left_rear2_link.STL" />
+    <mesh name="left_wheel_link" content_type="model/stl" file="left_wheel_link.STL" />
+    <mesh name="left_spring1_link" content_type="model/stl" file="left_spring1_link.STL" />
+    <mesh name="left_spring2_link" content_type="model/stl" file="left_spring2_link.STL" />
+  </asset>
+  <worldbody>
+    <body name="base_link" pos="0 0 1.0" quat="0.5 -0.5 -0.5 -0.5">
+      <body name="left_front1_link" pos="0.13622 0 0.1935">
+        <inertial pos="-0.00494362 0.0399462 -0.0123349" quat="0.455283 0.544133 -0.480944 0.515101" mass="0.08345485" diaginertia="0.000125152 0.000111296 2.04235e-05" />
+        <joint name="left_front1_joint" pos="0 0 0" axis="0 0 1" damping="0" armature="0.035" frictionloss="1.5" limited="false" />
+        <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.866667 0.909804 1 1" mesh="left_front1_link" />
+        <geom size="0.0274619 0.0670773 0.016525" pos="-2.08747e-05 0.0396963 -0.014475" type="box" rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1" solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01" />
+        <body name="left_front2_link" pos="-0.011668 0.094281 -0.0075">
+          <inertial pos="-0.0311942 -0.0483407 -0.0120847" quat="0.616878 0.351477 -0.613567 0.345632" mass="0.0357257" diaginertia="5.3356e-05 5.21546e-05 1.58851e-06" />
+          <joint name="left_front2_joint" pos="0 0 0" axis="0 0 1" range="-1.15 0.1" damping="0.01" armature="0.001" frictionloss="0.01" />
+          <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.866667 0.909804 1 1" mesh="left_front2_link" />
+          <body name="left_front3_link" pos="-0.059113 -0.098644 0.0013">
+            <inertial pos="0.0489356 -0.0567169 -0.00246859" quat="0.277737 0.650521 -0.277553 0.650114" mass="0.0926517" diaginertia="0.000269593 0.000265397 8.93572e-06" />
+            <joint name="left_front3_joint" pos="0 0 0" axis="0 0 1" range="-0.01 0.77" damping="0.01" armature="0.001" frictionloss="0.01" />
+            <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.776471 0.756863 0.737255 1" mesh="left_front3_link" />
+            <body name="left_front4_link" pos="0.11869 -0.12676 0">
+              <inertial pos="0.000224606 -0.0575312 -0.0137847" quat="0.504922 0.49021 -0.509602 0.495029" mass="0.0357257" diaginertia="5.3356e-05 5.21546e-05 1.58851e-06" />
+              <joint name="left_front4_joint" pos="0 0 0" axis="0 0 1" range="-1.15 0.09" damping="0.01" armature="0.001" frictionloss="0.01" />
+              <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.866667 0.909804 1 1" mesh="left_front4_link" />
+              <geom size="0.0126406 0.0684255 0.004" pos="-0.00164534 -0.0574462 -0.0133" type="box" rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1" solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01" />
+              <site name="left_front4_joint_site" pos="0 0 0" quat="1 0 0 0" />
+            </body>
+            <site name="left_front3_joint_site" pos="0 0 0" quat="1 0 0 0" />
+          </body>
+          <site name="left_front2_joint_site" pos="0 0 0" quat="1 0 0 0" />
+        </body>
+        <site name="left_front1_joint_site" pos="0 0 0" quat="1 0 0 0" />
+      </body>
+      <body name="left_rear1_link" pos="0.13622 0 0.1743">
+        <inertial pos="0.0034092 -0.102953 0.000185431" quat="0.493571 0.506154 -0.493067 0.507031" mass="0.397719" diaginertia="0.00204021 0.00190116 0.000149699" />
+        <joint name="left_rear1_joint" pos="0 0 0" axis="0 0 1" range="-3.14 1" damping="0" armature="0.035" frictionloss="0" limited="true" />
+        <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.866667 0.909804 1 1" mesh="left_rear1_link" />
+        <geom size="0.0393111 0.135327 0.0135" pos="-0.00436349 -0.100123 0.0061965" type="box" rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1" solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01" />
+        <body name="left_rear2_link" pos="0 -0.21 0.022496">
+          <inertial pos="-0.065714 0.0916128 -0.00881846" quat="0.316629 0.632171 -0.315285 0.63301" mass="0.443777" diaginertia="0.0036914 0.00355726 0.000158261" />
+          <joint name="left_rear2_joint" pos="0 0 0" axis="0 0 1" range="-0.1 1.21" damping="0.01" armature="0.001" frictionloss="0.01" />
+          <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="1 1 1 1" mesh="left_rear2_link" />
+          <geom size="0.019597 0.0374179 0.180041" pos="-0.0692164 0.0881252 -0.0148064" quat="0.61955 0.334494 0.631032 -0.325683" type="box" rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1" solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01" />
+          <body name="left_wheel_link" pos="-0.14942 0.20565 0.0368">
+            <inertial pos="-0.000111955 0.000140921 -0.0202965" quat="-0.219038 0.672171 0.219572 0.672307" mass="0.588" diaginertia="0.000347752 0.000182379 0.000181697" />
+            <joint name="left_wheel_joint" pos="0 0 0" axis="0 0 1" damping="0" armature="0.001" frictionloss="0.023" />
+            <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.792157 0.819608 0.933333 1" mesh="left_wheel_link" />
+            <geom size="0.065 0.0125" pos="0 0 -0.0147" type="cylinder" rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1" solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01" />
+            <site name="left_wheel_joint_site" pos="0 0 0" quat="1 0 0 0" />
+          </body>
+          <site name="left_rear2_joint_site" pos="0 0 0" quat="1 0 0 0" />
+          <site name="left_s2r2_rear2_site" pos="-0.030406 0.030172 -0.017699" quat="1 0 0 0" />
+        </body>
+        <body name="left_spring1_link" pos="-0.041575 -0.017221 0.0034965">
+          <inertial pos="0.00143963 -0.0205408 -0.00327974" quat="0.70702 0.70633 0.0249314 0.0244724" mass="0.0305218" diaginertia="3.15303e-06 3.02848e-06 2.84868e-07" />
+          <joint name="left_spring1_joint" pos="0 0 0" axis="0 0 1" range="-0.1 0.03" damping="0.01" armature="0.001" frictionloss="0.01" />
+          <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.776471 0.756863 0.737255 1" mesh="left_spring1_link" />
+          <body name="left_spring2_link" pos="0.0057892 -0.082697 -0.0032" quat="0.707105 0 0 -0.707108">
+            <inertial pos="0.0205714 0.00144011 -0.000645726" quat="-0.0247054 0.706675 0.0247054 0.706675" mass="0.0923989" diaginertia="3.4812e-05 3.47816e-05 7.66003e-07" />
+            <joint name="left_spring2_joint" pos="0 0 0" axis="0.997559 0.0698349 0" type="slide" range="-0.008 0.051" damping="0" armature="0.001" frictionloss="0" />
+            <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.866667 0.909804 1 1" mesh="left_spring2_link" />
+            <site name="left_spring2_joint_site" pos="0 0 0" quat="1 0 0 0" />
+            <site name="left_s2r2_spring2_site" pos="0.07991 0.00538 0.0045" quat="1 0 0 0" />
+          </body>
+          <site name="left_spring1_joint_site" pos="0 0 0" quat="1 0 0 0" />
+        </body>
+        <site name="left_rear1_joint_site" pos="0 0 0" quat="1 0 0 0" />
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="left_front1_joint_ctrl" joint="left_front1_joint" forcelimited="true" forcerange="-54 54" />
+    <motor name="left_rear1_joint_ctrl" joint="left_rear1_joint" forcelimited="true" forcerange="-54 54" />
+    <motor name="left_spring2_joint_ctrl" joint="left_spring2_joint" />
+  </actuator>
+  <equality>
+    <connect name="site1" body1="left_front3_link" body2="left_rear1_link" anchor="0.07078 -0.09064 0" solref="0.002 1" solimp="0.99 0.99 0.01 0.5 2" />
+    <connect name="site2" body1="left_front4_link" body2="left_rear2_link" anchor="-0.00337 -0.11495 -0.0084" solref="0.002 1" solimp="0.99 0.99 0.01 0.5 2" />
+    <connect name="site3" body1="left_spring2_link" body2="left_rear2_link" anchor="0.07991 0.00538 0.0045" solref="0.002 1" solimp="0.99 0.99 0.01 0.5 2" />
+  </equality>
+</mujoco>

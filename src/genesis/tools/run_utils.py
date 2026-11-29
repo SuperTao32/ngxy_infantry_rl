@@ -272,6 +272,11 @@ def load_run_configs(run_dir: str | Path) -> dict[str, Any]:
 
     if isinstance(payload, dict):
         payload.setdefault("curriculum_cfg", {"enabled": False, "stages": []})
+        env_cfg = payload.get("env_cfg", {})
+        model_path = Path(env_cfg.get("robot_mjcf") or "")
+        # 兼容移动前已保存的无气弹簧版训练配置。
+        if model_path.parts[-5:] == ("assets", "robot", "ngxy_infantry_v1_no_gas_spring", "mjcf", "model.xml"):
+            env_cfg["robot_mjcf"] = str(model_path.parents[2] / "ngxy_infantry_v1/mjcf/model_no_gas_spring.xml")
         return payload
 
     # 最早的日志没有 curriculum_cfg，读取时补成默认关闭状态。

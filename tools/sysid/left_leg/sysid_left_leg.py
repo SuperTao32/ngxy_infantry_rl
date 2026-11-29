@@ -1,463 +1,618 @@
 #!/usr/bin/env python3
-"""
-wheelbipeV14_2 左腿闭链机构的 MuJoCo 系统辨识脚本。
-
-辨识四个主动关节等效参数：
-    damping_front, damping_rear      黏性阻尼 [Nms/rad]
-    friction_front, friction_rear    库仑摩擦 [Nm]
-
-测量输入：
-    主动关节输出端力矩 torque [Nm]，直接作为执行器输入。
-
-测量输出：
-    主动关节位置 q 和速度 dq。
-
-说明：
-- 从动关节的阻尼和摩擦参数保持 MJCF 中的定义。
-- 保留模型中的闭链等式约束。
-- left_leg.xml 仅包含左腿，基座已固定在 z=1 m。
-- 气弹簧由 MuJoCo 按滑动关节状态计算；CSV 无需记录气弹簧力。
-- 每条轨迹均从保存的悬空姿态开始，所有初始速度为零。
-  CSV 中的 q/dq 是测量输出，不用于设置初始状态。
-"""
+"""联合辨识左腿的关节动力学、闭链 anchor 和主动关节零点。"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import csv
+from dataclasses import dataclass, replace
+from functools import partial
+import json
 from pathlib import Path
 import sys
 
-import numpy as np
-
 import mujoco
-from mujoco import sysid
-
-
-# ---------------------------------------------------------------------------
-# 用户配置
-# ---------------------------------------------------------------------------
+from mujoco import rollout, sysid
+import numpy as np
+from scipy.optimize import least_squares
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
+from assets.robot.gas_spring import GAS_SPRING_COMPONENT_JOINT_NAMES, GAS_SPRING_PRELOAD_FORCE
 from tools.sysid.filtering import lowpass
-from tools.sysid.fit_curves import save_fit_curves
-from tools.sysid.gas_spring import build_model_with_gas_springs, configure_gas_spring
+from tools.sysid.fit_curves import save_trajectory_curves
+from tools.sysid.gas_spring import configure_gas_spring, enable_gas_springs, set_gas_spring_preload
+
+ACTIVE_JOINTS = {"front": "left_front1_joint", "rear": "left_rear1_joint"}
+ACTIVE_ACTUATORS = {channel: f"{joint}_ctrl" for channel, joint in ACTIVE_JOINTS.items()}
+ANGLE_OFFSET_PARAMETERS = tuple(f"q_{channel}_offset" for channel in ACTIVE_JOINTS)
+SPRING_JOINT = "left_spring2_joint"
+WHEEL_JOINT = "left_wheel_joint"
+WHEEL_ACTUATOR = f"{WHEEL_JOINT}_ctrl"
+JOINT_FIELDS = ("damping", "frictionloss", "armature")
+SPRING_PRELOAD_PARAMETER = "spring_preload_kn"
+STATE = mujoco.mjtState.mjSTATE_FULLPHYSICS
+SLIDE = mujoco.mjtJoint.mjJNT_SLIDE
+OBSERVATION_FLOORS = {"rad": 0.05, "rad/s": 0.2, "m": 0.005, "m/s": 0.02}
 
 
 @dataclass(frozen=True)
 class SysIDConfig:
-    # 输入与输出路径。将所有轨迹加入 data，进行联合拟合。
     model: Path
     data: tuple[Path, ...]
     out: Path
-    initial_state: Path  # settle_suspended_robot.py 生成的 NPZ 初态文件。
+    initial_state: Path
 
-    # 实机力矩方向与 MuJoCo 关节轴方向相反时，用此系数修正符号。
     front_torque_sign: float = 1.0
     rear_torque_sign: float = 1.0
+    wheel_torque_sign: float = 1.0
+    sample_rate_hz: float = 500.0
+    filter_cutoff_hz: float | None = None
+    timestamp_grid_tolerance_s: float | None = None
 
-    # 主动关节黏性阻尼：初始猜测值与上界 [Nms/rad]。
-    damping_front0: float = 0.02
-    damping_rear0: float = 0.02
-    damping_max: float = 3.0
+    # 顺序为 damping、frictionloss、armature；转动关节用 rad，滑动关节用 m。
+    active_upper_bounds: tuple[float, float, float] = (3.0, 6.0, 0.1)
+    slide_upper_bounds: tuple[float, float, float] = (100.0, 100.0, 1.0)
+    joint_initial_values: dict[str, float] | None = None  # 键为 <joint>.<field>
+    anchor_radius_m: float = 0.005  # x、y 相对于 MJCF 标称点的最大偏移。
+    fit_angle_offsets: bool = True
+    angle_offset_bound_rad: float = 0.05  # q_model = q_csv + offset，初值为 0。
+    fit_spring_preload: bool = False
+    spring_preload_max_kn: float = 0.5
 
-    # 主动关节库仑摩擦：初始猜测值与上界 [Nm]。
-    # front 的初值 1.5 来自 MJCF；rear 的初值取大于零下界的数值。
-    friction_front0: float = 1.5
-    friction_rear0: float = 0.2
-    friction_max: float = 6.0
-
-    # 离线力矩/速度滤波；None 关闭，截止频率需高于要辨识的运动频段。
-    sample_rate_hz: float = 1000.0
-    filter_cutoff_hz: float | None = 50.0
-
-    max_iters: int = 100
-    threads: int = 0  # <= 0 时由 SysID 库选择线程数。
-    timestamp_grid_tolerance_s: float | None = None  # 设定后按采样帧序号对齐时间轴。
+    initialize_from_log: bool = True
+    reference_joint_positions: dict[str, float] | None = None
+    window_seconds: float | None = None
+    max_windows_per_log: int = 16
+    max_iters: int = 30  # SciPy 的 max_nfev，不含有限差分回放。
+    threads: int = 4
+    prior_weight: float = 0.05
+    fd_step: float = 1e-3  # 相对于参数搜索区间宽度。
+    sensitivity_rtol: float = 1e-3
 
 
-# 运行前编辑此配置块。路径可使用绝对路径，或相对于当前工作目录的路径。
-# 只有一个 CSV 文件时，也要保留路径后面的逗号。
 CFG = SysIDConfig(
-    model=PROJECT_ROOT / "assets/robot/wheelbipeV14_2/mjcf/left_leg.xml",
+    model=PROJECT_ROOT / "assets/robot/ngxy_infantry_v1/mjcf/left_leg.xml",
     data=(
-        PROJECT_ROOT / "logs/sysid/left_leg_20261125_221943.csv",
-        # PROJECT_ROOT / "logs/sysid/slow_reverse.csv",
+        # PROJECT_ROOT / "logs/sysid/left_leg_multisin_angle.csv",
+        # PROJECT_ROOT / "logs/sysid/left_leg_multisin_mix.csv",
+        PROJECT_ROOT / "logs/sysid/left_leg_manual.csv",
     ),
-    out=PROJECT_ROOT / "tools/sysid/results/left_leg",
-    initial_state=PROJECT_ROOT / "tools/sysid/results/suspended_initial_state.npz",
-    sample_rate_hz=500.0,
+    initial_state=PROJECT_ROOT / "tools/sysid/results/suspended_initial_state_v1.npz",
+    out=PROJECT_ROOT / "tools/sysid/results/left_leg_manual",
     timestamp_grid_tolerance_s=0.001,
+    window_seconds=2.0,
+    joint_initial_values={
+        "left_front1_joint.damping": 1.0,
+        "left_rear1_joint.damping": 1.02,
+        "left_front1_joint.frictionloss": 1.2,
+        "left_rear1_joint.frictionloss": 1.2,
+    },
+    # 用于选择与日志一致的闭链构型，闭链残差以静置 NPZ 为参考。
+    reference_joint_positions={
+        "left_front1_joint": 0.3184,
+        "left_front2_joint": -0.4122,
+        "left_front3_joint": 0.1220,
+        "left_front4_joint": -0.4118,
+        "left_rear1_joint": -0.3842,
+        "left_rear2_joint": 0.4150,
+        "left_wheel_joint": 0.7345,
+        "left_spring1_joint": -0.1060,
+        "left_spring2_joint": 0.0120,
+    },
 )
 
 
-# ---------------------------------------------------------------------------
-# left_leg.xml 中的机器人关节与执行器名称
-# ---------------------------------------------------------------------------
-
-ACTIVE_JOINTS = {
-    "front": "left_front1_joint",
-    "rear": "left_rear1_joint",
-}
-
-ACTIVE_ACTUATORS = {
-    "front": "left_front1_joint_ctrl",
-    "rear": "left_rear1_joint_ctrl",
-}
-
-SPRING_JOINT = "left_spring2_joint"
-
-# ---------------------------------------------------------------------------
-# 辅助函数
-# ---------------------------------------------------------------------------
-
-def actuator_id(model: mujoco.MjModel, name: str) -> int:
-    idx = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, name)
-    if idx < 0:
-        raise KeyError(f"Actuator not found: {name}")
-    return idx
-
-
-def make_initial_state(model: mujoco.MjModel, path: Path) -> np.ndarray:
-    """按关节名加载左腿静置后的 q，并将所有初始速度设为零。
-
-    原样使用 settle_suspended_robot.py 保存的姿态，包括带载时的软约束变形。
-    不对关节位置进行投影或限位裁剪。
-    """
-    with np.load(path, allow_pickle=False) as saved:
-        required = ("left_joint_names", "left_qpos")
-        missing = [key for key in required if key not in saved]
-        if missing:
-            raise ValueError(f"{path}: missing initial-state arrays: {missing}")
-        names = np.asarray(saved["left_joint_names"], dtype=str)
-        positions = np.asarray(saved["left_qpos"], dtype=float)
-
-    if names.ndim != 1 or positions.shape != names.shape:
-        raise ValueError(f"{path}: left_joint_names and left_qpos must be matching 1D arrays")
-    if len(set(names)) != len(names):
-        raise ValueError(f"{path}: duplicate joint names in initial state")
-    if not np.all(np.isfinite(positions)):
-        raise ValueError(f"{path}: initial joint positions must be finite")
-
-    q_by_name = dict(zip(names, positions))
-    q0 = np.zeros(model.nq)
-    for jid in range(model.njnt):
-        name = model.joint(jid).name
-        if model.jnt_type[jid] not in (
-            mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE
-        ):
-            raise ValueError(f"Initial-state loading requires hinge/slide joints: {name}")
-        if name not in q_by_name:
-            raise ValueError(f"{path}: initial state is missing joint {name}")
-        q0[model.jnt_qposadr[jid]] = q_by_name[name]
-
-    return sysid.create_initial_state(model, q0, np.zeros(model.nv))
-
-
-def csv_has_column(data: np.ndarray, name: str) -> bool:
-    return data.dtype.names is not None and name in data.dtype.names
-
-
-def load_log(
-    path: Path,
-    model: mujoco.MjModel,
-    front_torque_sign: float,
-    rear_torque_sign: float,
-    sample_rate_hz: float = 500.0,
-    filter_cutoff_hz: float | None = 50.0,
-    *,
-    timestamp_grid_tolerance_s: float | None = None,
-):
-    """
-    CSV 必需列：
-        time       时间 [s]
-        torque_front   前主动关节输出端力矩 [Nm]
-        torque_rear    后主动关节输出端力矩 [Nm]
-        q_front    前主动关节角度 [rad]
-        q_rear     后主动关节角度 [rad]
-
-    可选列：
-        dq_front   前主动关节角速度 [rad/s]
-        dq_rear    后主动关节角速度 [rad/s]
-
-    力矩和已有速度先低通；缺少 dq 列时，对平滑后的角度求导。
-    """
-    raw = np.genfromtxt(path, delimiter=",", names=True, dtype=float)
-    if raw.shape == ():
-        raw = raw.reshape(1)
-
-    required = ("time", "torque_front", "torque_rear", "q_front", "q_rear")
-    missing = [c for c in required if not csv_has_column(raw, c)]
-    if missing:
-        raise ValueError(f"{path}: missing required columns: {missing}")
-
-    t = np.asarray(raw["time"], dtype=float)
-    if len(t) < 10:
-        raise ValueError(f"{path}: trajectory is too short ({len(t)} rows).")
-    if not np.all(np.isfinite(t)) or np.any(np.diff(t) <= 0):
-        raise ValueError(f"{path}: time must be finite and strictly increasing.")
-    t = t - t[0]
-
-    if timestamp_grid_tolerance_s is not None:
-        if not np.isfinite(sample_rate_hz) or sample_rate_hz <= 0:
-            raise ValueError("sample_rate_hz must be positive and finite")
-        if not 0 <= timestamp_grid_tolerance_s <= 0.5 / sample_rate_hz:
-            raise ValueError("timestamp_grid_tolerance_s must be between zero and half the sampling period")
-        grid = np.arange(len(t)) / sample_rate_hz
-        max_offset = float(np.max(np.abs(t - grid)))
-        if max_offset > timestamp_grid_tolerance_s + 1e-9:
-            raise ValueError(
-                f"{path}: max timestamp offset from {sample_rate_hz:g} Hz grid is "
-                f"{max_offset * 1000:.3f} ms, allowed {timestamp_grid_tolerance_s * 1000:g} ms; "
-                "check for dropped frames or a different sample rate"
-            )
-        t = grid
-
-    q_front = np.asarray(raw["q_front"], dtype=float)
-    q_rear = np.asarray(raw["q_rear"], dtype=float)
-
-    if csv_has_column(raw, "dq_front"):
-        dq_front = lowpass(t, raw["dq_front"], sample_rate_hz, filter_cutoff_hz)
-    else:
-        dq_front = np.gradient(lowpass(t, q_front, sample_rate_hz, filter_cutoff_hz), t)
-
-    if csv_has_column(raw, "dq_rear"):
-        dq_rear = lowpass(t, raw["dq_rear"], sample_rate_hz, filter_cutoff_hz)
-    else:
-        dq_rear = np.gradient(lowpass(t, q_rear, sample_rate_hz, filter_cutoff_hz), t)
-
-    torque_front = front_torque_sign * lowpass(t, raw["torque_front"], sample_rate_hz, filter_cutoff_hz)
-    torque_rear = rear_torque_sign * lowpass(t, raw["torque_rear"], sample_rate_hz, filter_cutoff_hz)
-
-    # 两个电机通道直接输入关节输出端力矩 [Nm]，不再进行电流换算。
-    ctrl = np.zeros((len(t), model.nu), dtype=float)
-    ctrl[:, actuator_id(model, ACTIVE_ACTUATORS["front"])] = torque_front
-    ctrl[:, actuator_id(model, ACTIVE_ACTUATORS["rear"])] = torque_rear
-
-    control_ts = sysid.TimeSeries.from_control_names(t, ctrl, model)
-
-    # 使用主动关节的 q 和 dq 作为测量输出。
-    # 它们是模型状态信号，不是 MJCF 中定义的传感器信号。
-    y = np.column_stack([q_front, q_rear, dq_front, dq_rear])
-    measurement_ts = sysid.TimeSeries.from_names(
-        t,
-        y,
-        model,
-        names=[
-            (f'{ACTIVE_JOINTS["front"]}_qpos', sysid.SignalType.MjStateQPos),
-            (f'{ACTIVE_JOINTS["rear"]}_qpos', sysid.SignalType.MjStateQPos),
-            (f'{ACTIVE_JOINTS["front"]}_qvel', sysid.SignalType.MjStateQVel),
-            (f'{ACTIVE_JOINTS["rear"]}_qvel', sysid.SignalType.MjStateQVel),
-        ],
-    )
-
-    return control_ts, measurement_ts
-
-
-# ---------------------------------------------------------------------------
-# 系统辨识参数
-# ---------------------------------------------------------------------------
-
-def configure_torque_inputs(spec: mujoco.MjSpec) -> None:
-    """设置单位力矩增益，ctrl 直接表示关节力矩 [Nm]，保留原有力矩限幅。"""
+def configure_torque_inputs(spec: mujoco.MjSpec, *, wheel_input: bool = False) -> None:
     for name in ACTIVE_ACTUATORS.values():
         spec.actuator(name).gainprm[0] = 1.0
+    if wheel_input:
+        actuator = spec.actuator(WHEEL_ACTUATOR)
+        if actuator is None:
+            actuator = spec.add_actuator(
+                name=WHEEL_ACTUATOR, target=WHEEL_JOINT, trntype=mujoco.mjtTrn.mjTRN_JOINT, gear=[1, 0, 0, 0, 0, 0]
+            )
+        actuator.gainprm[0] = 1.0
 
 
-def set_joint_scalar(joint_name: str, attr: str):
-    def modifier(spec: mujoco.MjSpec, p: sysid.Parameter):
-        joint = spec.joint(joint_name)
-        value = float(p.value[0])
-        if attr == "damping" and isinstance(joint.damping, np.ndarray):
-            # MuJoCo 3.10 使用数组存储多项式阻尼系数；
-            # 第一个系数就是这里需要拟合的线性黏性阻尼。
-            joint.damping[0] = value
-        else:
-            setattr(joint, attr, value)
-    return modifier
+def load_spec(path: Path, *, wheel_input: bool = False) -> mujoco.MjSpec:
+    path = path.resolve()
+    spec = mujoco.MjSpec.from_file(str(path))
+    # 结果 XML 写在另一个目录，网格路径仍指向原模型资源。
+    spec.meshdir = str((path.parent / spec.meshdir).resolve())
+    configure_torque_inputs(spec, wheel_input=wheel_input)
+    configure_gas_spring(spec, SPRING_JOINT)
+    for index, equality in enumerate(spec.equalities):
+        if equality.type != mujoco.mjtEq.mjEQ_CONNECT or equality.objtype != mujoco.mjtObj.mjOBJ_BODY:
+            raise ValueError("左腿 MJCF 的 equality 必须使用 body1/body2/anchor 形式的 connect")
+        if not equality.name:
+            equality.name = f"connect_{index}_{equality.name1}_{equality.name2}"
+    return spec
 
 
-def build_params(cfg: SysIDConfig) -> sysid.ParameterDict:
+def set_joint_scalar(spec, parameter, *, joint_name, field):
+    joint = spec.joint(joint_name)
+    value = float(parameter.value[0])
+    if field == "damping" and isinstance(joint.damping, np.ndarray):
+        joint.damping[0] = value  # MuJoCo 3.10 的第一个多项式系数是线性阻尼。
+    else:
+        setattr(joint, field, value)
+
+
+def set_anchor_coordinate(spec, parameter, *, name, index):
+    spec.equality(name).data[index] = parameter.value[0]
+
+
+def build_params(cfg: SysIDConfig, spec: mujoco.MjSpec, model: mujoco.MjModel) -> sysid.ParameterDict:
     params = sysid.ParameterDict()
+    overrides = dict(cfg.joint_initial_values or {})
+    for name in GAS_SPRING_COMPONENT_JOINT_NAMES:
+        if spec.joint(name) is None:
+            for field in JOINT_FIELDS:
+                overrides.pop(f"{name}.{field}", None)
+    joint_bounds = dict.fromkeys(ACTIVE_JOINTS.values(), cfg.active_upper_bounds)
+    joint_bounds[SPRING_JOINT] = cfg.slide_upper_bounds
+    for joint in spec.joints:
+        if joint.type not in (mujoco.mjtJoint.mjJNT_HINGE, SLIDE):
+            raise ValueError(f"只支持 hinge/slide 关节，收到 {joint.name}")
+        if joint.name not in joint_bounds:
+            continue
 
-    # 主动关节的等效黏性阻尼。
-    params.add(sysid.Parameter(
-        "damping_front",
-        nominal=cfg.damping_front0,
-        min_value=0.0,
-        max_value=cfg.damping_max,
-        modifier=set_joint_scalar(ACTIVE_JOINTS["front"], "damping"),
-    ))
-    params.add(sysid.Parameter(
-        "damping_rear",
-        nominal=cfg.damping_rear0,
-        min_value=0.0,
-        max_value=cfg.damping_max,
-        modifier=set_joint_scalar(ACTIVE_JOINTS["rear"], "damping"),
-    ))
+        dof = model.joint(joint.name).dofadr[0]
+        values = (
+            np.ravel(model.dof_damping[dof])[0],
+            model.dof_frictionloss[dof],
+            model.dof_armature[dof],
+        )
+        for field, nominal, upper in zip(JOINT_FIELDS, values, joint_bounds[joint.name], strict=True):
+            key = f"{joint.name}.{field}"
+            initial = overrides.pop(key, nominal)
+            if not np.isfinite(upper) or not upper > 0 or not 0 <= initial <= upper:
+                raise ValueError(f"{key} 的初值 {initial} 必须在 [0, {upper}] 内，且上界必须为有限正数")
+            params.add(sysid.Parameter(key, initial, 0.0, upper, modifier=partial(set_joint_scalar, joint_name=joint.name, field=field)))
+    if overrides:
+        raise ValueError(f"joint_initial_values 含未参与辨识的参数 {sorted(overrides)}")
 
-    # 主动关节的等效库仑摩擦。
-    params.add(sysid.Parameter(
-        "friction_front",
-        nominal=cfg.friction_front0,
-        min_value=0.0,
-        max_value=cfg.friction_max,
-        modifier=set_joint_scalar(ACTIVE_JOINTS["front"], "frictionloss"),
-    ))
-    params.add(sysid.Parameter(
-        "friction_rear",
-        nominal=cfg.friction_rear0,
-        min_value=0.0,
-        max_value=cfg.friction_max,
-        modifier=set_joint_scalar(ACTIVE_JOINTS["rear"], "frictionloss"),
-    ))
-
+    for equality in spec.equalities:
+        for index, (axis, nominal) in enumerate(zip("xy", equality.data[:2], strict=True)):
+            params.add(
+                sysid.Parameter(
+                    f"{equality.name}.anchor.{axis}",
+                    nominal,
+                    nominal - cfg.anchor_radius_m,
+                    nominal + cfg.anchor_radius_m,
+                    modifier=partial(set_anchor_coordinate, name=equality.name, index=index),
+                )
+            )
+    if cfg.fit_angle_offsets:
+        bound = cfg.angle_offset_bound_rad
+        if not np.isfinite(bound) or bound <= 0:
+            raise ValueError("angle_offset_bound_rad 必须为有限正数")
+        for name in ANGLE_OFFSET_PARAMETERS:
+            params.add(sysid.Parameter(name, 0.0, -bound, bound))
+    if cfg.fit_spring_preload:
+        if spec.joint(SPRING_JOINT) is None:
+            raise ValueError("fit_spring_preload 需要包含气弹簧的左腿模型")
+        params.add(
+            sysid.Parameter(
+                SPRING_PRELOAD_PARAMETER, GAS_SPRING_PRELOAD_FORCE / 1000, 0.0, cfg.spring_preload_max_kn,
+                modifier=lambda spec, param: set_gas_spring_preload(spec, SPRING_JOINT, 1000 * param.value[0]),
+            )
+        )
     return params
 
 
-# ---------------------------------------------------------------------------
-# 主流程
-# ---------------------------------------------------------------------------
+def angle_offsets(params: sysid.ParameterDict) -> tuple[float, ...]:
+    return tuple(float(params[name].value.item()) if name in params else 0.0 for name in ANGLE_OFFSET_PARAMETERS)
 
-def validate_config(cfg: SysIDConfig) -> None:
-    if not cfg.data:
-        raise ValueError("CFG.data is empty; add at least one CSV trajectory in the CFG block")
-    if not cfg.model.is_file():
-        raise FileNotFoundError(f"CFG.model does not exist: {cfg.model}")
-    if not cfg.initial_state.is_file():
-        raise FileNotFoundError(
-            f"CFG.initial_state does not exist: {cfg.initial_state}; "
-            "run tools/sysid/settle_suspended_robot.py first"
+
+def apply_saved_params(cfg: SysIDConfig, spec: mujoco.MjSpec, path: Path) -> tuple[float, ...]:
+    """从新旧 NPZ 应用当前辨识范围内的参数，返回前后关节的角度偏移。"""
+    with np.load(path, allow_pickle=False) as saved:
+        saved_cfg = replace(
+            cfg,
+            fit_angle_offsets=any(name in saved for name in ANGLE_OFFSET_PARAMETERS),
+            fit_spring_preload=spec.joint(SPRING_JOINT) is not None and SPRING_PRELOAD_PARAMETER in saved,
         )
-    missing_data = [path for path in cfg.data if not path.is_file()]
-    if missing_data:
-        raise FileNotFoundError(f"CFG.data contains missing files: {missing_data}")
-    if cfg.max_iters <= 0:
-        raise ValueError("CFG.max_iters must be positive")
-    if cfg.front_torque_sign not in (-1, 1) or cfg.rear_torque_sign not in (-1, 1):
+        params = build_params(saved_cfg, spec, spec.compile())
+        if "damping_front" in saved:
+            names = {
+                f"{joint}.{field}": f"{old}_{channel}"
+                for channel, joint in ACTIVE_JOINTS.items()
+                for field, old in zip(JOINT_FIELDS, ("damping", "friction", "armature"), strict=True)
+                if field != "armature" or "armature_front" in saved or "armature_rear" in saved
+            }
+            if saved_cfg.fit_spring_preload:
+                names[SPRING_PRELOAD_PARAMETER] = SPRING_PRELOAD_PARAMETER
+            if saved_cfg.fit_angle_offsets:
+                names.update((name, name) for name in ANGLE_OFFSET_PARAMETERS)
+        else:
+            names = {key: key for key in params.keys()}
+        for key, source in names.items():
+            if source not in saved:
+                raise ValueError(f"{path}: 缺少参数 {source}")
+            value = np.asarray(saved[source], dtype=float)
+            signed = key in ANGLE_OFFSET_PARAMETERS or ".anchor." in key
+            if value.size != 1 or not np.isfinite(value.item()) or (not signed and value.item() < 0):
+                raise ValueError(f"{path}: 参数 {source} 超出有效范围")
+            params[key].value = value.reshape(1)
+            params[key].apply_modifier(spec)
+    return angle_offsets(params)
+
+
+def make_initial_state(model: mujoco.MjModel, path: Path, *, overrides: dict[str, float] | None = None) -> np.ndarray:
+    """按关节名读取保存的静置姿态。"""
+    with np.load(path, allow_pickle=False) as saved:
+        if not {"left_joint_names", "left_qpos"}.issubset(saved.files):
+            raise ValueError(f"{path}: 缺少 left_joint_names 或 left_qpos 初态数组")
+        names, positions = saved["left_joint_names"], saved["left_qpos"]
+    if names.ndim != 1 or positions.shape != names.shape or len(set(names)) != len(names) or not np.isfinite(positions).all():
+        raise ValueError(f"{path}: left_joint_names 与 left_qpos 必须是匹配的一维数组，且关节名唯一、位置有限")
+    q_by_name = dict(zip(names, positions, strict=True))
+    q0 = model.qpos0.copy()
+    for jid in range(model.njnt):
+        joint = model.joint(jid)
+        if joint.name not in q_by_name:
+            raise ValueError(f"{path}: 缺少关节 {joint.name} 的初始位置")
+        q0[joint.qposadr[0]] = q_by_name[joint.name]
+    for name, q in (overrides or {}).items():
+        jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)
+        if jid < 0 and name in GAS_SPRING_COMPONENT_JOINT_NAMES:
+            continue
+        if not np.isfinite(q):
+            raise ValueError(f"{name} 的初始位置必须为有限值")
+        q0[model.joint(name).qposadr[0]] = q
+    return sysid.create_initial_state(model, q0, np.zeros(model.nv))
+
+
+def equality_rows(data):
+    return data.efc_type == mujoco.mjtConstraint.mjCNSTR_EQUALITY
+
+
+def closure_error(model, state):
+    data = mujoco.MjData(model)
+    mujoco.mj_setState(model, data, state, STATE)
+    mujoco.mj_fwdPosition(model, data)
+    error = data.efc_pos[equality_rows(data)].copy()
+    if not error.size:
+        raise ValueError("模型缺少启用的闭链约束")
+    return error
+
+
+class ReplayError(ValueError):
+    """首帧无法恢复闭链，或仿真未完成。"""
+
+
+def project_initial_state(model, seed, target_error):
+    """固定主动关节和轮轴的实测状态，以其余关节满足候选几何的约束。"""
+    data = mujoco.MjData(model)
+    mujoco.mj_setState(model, data, seed, STATE)
+    fixed = [model.joint(name).id for name in (*ACTIVE_JOINTS.values(), WHEEL_JOINT)]
+    passive = np.delete(np.arange(model.njnt), fixed)
+    q_indices, dofs = model.jnt_qposadr[passive], model.jnt_dofadr[passive]
+    passive_basis = np.eye(model.nv)[dofs]
+
+    def position_residual(q):
+        data.qpos[q_indices] = q
+        mujoco.mj_fwdPosition(model, data)
+        return data.efc_pos[equality_rows(data)] - target_error
+
+    def closure_velocity(qvel):
+        velocity = np.empty(data.nefc)
+        mujoco.mj_mulJacVec(model, data, velocity, qvel)
+        return velocity[equality_rows(data)]
+
+    def jacobian(q):
+        if not np.array_equal(data.qpos[q_indices], q):
+            position_residual(q)
+        return np.column_stack([closure_velocity(axis) for axis in passive_basis])
+
+    fit = least_squares(position_residual, data.qpos[q_indices], jac=jacobian, gtol=1e-12)
+    if not fit.success or np.max(np.abs(position_residual(fit.x))) > 1e-6:
+        raise ReplayError("无法恢复首帧的闭链位置，请检查编码器坐标和参考构型")
+    data.qvel[dofs] = 0
+    dq, _, rank, _ = np.linalg.lstsq(jacobian(fit.x), -closure_velocity(data.qvel), rcond=1e-10)
+    data.qvel[dofs] = dq
+    if rank < len(dofs) or np.max(np.abs(closure_velocity(data.qvel))) > 1e-6:
+        raise ReplayError("无法恢复首帧的闭链速度，请检查是否接近奇异构型")
+    return sysid.create_initial_state(model, data.qpos, data.qvel)
+
+
+@dataclass(frozen=True)
+class Log:
+    name: str
+    times: np.ndarray
+    controls: np.ndarray
+    measurements: np.ndarray
+    state_columns: tuple[int, ...]
+    signals: tuple[str, ...]
+    units: tuple[str, ...]
+
+
+def load_log(path: Path, model: mujoco.MjModel, cfg: SysIDConfig) -> Log:
+    raw = np.atleast_1d(np.genfromtxt(path, delimiter=",", names=True, dtype=float, encoding="utf-8-sig"))
+    columns = raw.dtype.names or ()
+    required = ("time", "torque_front", "torque_rear", "q_front", "q_rear")
+    missing = [column for column in required if column not in columns]
+    if missing:
+        raise ValueError(f"{path}: 缺少 CSV 列 {missing}")
+    if len(raw) < 10:
+        raise ValueError(f"{path}: 至少需要 10 个采样点")
+    times = raw["time"] - raw["time"][0]
+    if not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
+        raise ValueError(f"{path}: time 必须为有限值并严格递增")
+    if cfg.timestamp_grid_tolerance_s is not None:
+        grid = np.arange(len(times)) / cfg.sample_rate_hz
+        error = np.max(np.abs(times - grid))
+        if error > cfg.timestamp_grid_tolerance_s + 1e-9:
+            raise ValueError(f"{path}: 时间戳偏离 {cfg.sample_rate_hz:g} Hz 网格 {error * 1000:.3f} ms，请检查丢帧或采样率")
+        times = grid
+
+    def filtered(column):
+        try:
+            return lowpass(times, raw[column], cfg.sample_rate_hz, cfg.filter_cutoff_hz)
+        except ValueError as exc:
+            raise ValueError(f"{path}: {column}: {exc}") from exc
+
+    ctrl = np.zeros((len(times), model.nu))
+    for channel, actuator in (ACTIVE_ACTUATORS | {"wheel": WHEEL_ACTUATOR}).items():
+        if f"torque_{channel}" in columns:
+            ctrl[:, model.actuator(actuator).id] = getattr(cfg, f"{channel}_torque_sign") * filtered(f"torque_{channel}")
+
+    observations = []
+    state_columns = []
+    signals = []
+    units = []
+    aliases = {joint: channel for channel, joint in ACTIVE_JOINTS.items()}
+    for jid in range(model.njnt):
+        joint = model.joint(jid)
+        channel = aliases.get(joint.name, joint.name.removeprefix("left_").removesuffix("_joint"))
+        q_column, dq_column = f"q_{channel}", f"dq_{channel}"
+        if q_column not in columns and dq_column not in columns:
+            continue
+        unit = "m" if joint.type[0] == SLIDE else "rad"
+        if q_column in columns:
+            if not np.isfinite(raw[q_column]).all():
+                raise ValueError(f"{path}: {q_column} 含非有限值")
+            observations.append(raw[q_column])
+            state_columns.append(1 + joint.qposadr[0])
+            signals.append(f"{joint.name}_qpos")
+            units.append(unit)
+        speed = filtered(dq_column) if dq_column in columns else np.gradient(filtered(q_column), times)
+        observations.append(speed)
+        state_columns.append(1 + model.nq + joint.dofadr[0])
+        signals.append(f"{joint.name}_qvel")
+        units.append(f"{unit}/s")
+
+    if "torque_wheel" in columns and not {"q_wheel", "dq_wheel"}.intersection(columns):
+        raise ValueError(f"{path}: torque_wheel 需要配套 q_wheel 或 dq_wheel")
+    return Log(path.stem, times, ctrl, np.column_stack(observations), tuple(state_columns), tuple(signals), tuple(units))
+
+
+@dataclass(frozen=True)
+class Replay:
+    log: Log
+    rows: slice
+    ctrl: np.ndarray
+    seed: np.ndarray
+    samples: np.ndarray
+    scale: np.ndarray
+
+
+def prepare_replays(log: Log, model, reference, cfg: SysIDConfig) -> list[Replay]:
+    times = log.times
+    n = len(times)
+    if cfg.window_seconds is None or times[-1] <= cfg.window_seconds:
+        starts = [0]
+    else:
+        count = min(cfg.max_windows_per_log, int(np.ceil(times[-1] / cfg.window_seconds)))
+        latest = int(np.searchsorted(times, times[-1] - cfg.window_seconds, side="right")) - 1
+        starts = np.unique(np.linspace(0, latest, count, dtype=int))
+
+    dt = model.opt.timestep
+    replays = []
+    for start in starts:
+        end = n if cfg.window_seconds is None else np.searchsorted(times, times[start] + cfg.window_seconds + 1e-12, side="right")
+        rows = slice(start, end)
+        observed = log.measurements[rows]
+        samples = (times[rows] - times[start]) / dt
+        nstep = int(np.ceil(samples[-1] - 1e-9))
+        if nstep < 1:
+            raise ValueError(f"{log.name}: 辨识窗口短于一个仿真步")
+        grid = np.arange(nstep) * dt + times[start]
+        ctrl = np.column_stack([np.interp(grid, times, column) for column in log.controls.T])
+        seed = reference.copy()
+        if cfg.initialize_from_log:
+            seed[list(log.state_columns)] = observed[0]
+
+        # 以运动幅值归一化，并为静止或接近零的通道提供量纲相关的下限。
+        floors = np.array([OBSERVATION_FLOORS[unit] for unit in log.units])
+        scale = np.maximum(np.std(observed[1:], axis=0), floors) * np.sqrt(len(observed) - 1)
+        replays.append(Replay(log, rows, ctrl, seed, np.clip(samples, 0, nstep), scale))
+    return replays
+
+
+def predict(model, replays, engine, datas, target_error, *, q_offsets=(0.0, 0.0)):
+    state_offsets = np.zeros(mujoco.mj_stateSize(model, STATE))
+    state_offsets[[1 + model.joint(name).qposadr[0] for name in ACTIVE_JOINTS.values()]] = q_offsets
+    predictions = [None] * len(replays)
+    groups = {}
+    for index, replay in enumerate(replays):
+        groups.setdefault(len(replay.ctrl), []).append(index)
+    for nstep, indices in groups.items():
+        batch = [replays[index] for index in indices]
+        states = []
+        for replay in batch:
+            try:
+                state = replay.seed
+                if target_error is not None:
+                    state = project_initial_state(model, state + state_offsets, target_error)
+            except ReplayError as exc:
+                raise ReplayError(f"{replay.log.name} t={replay.log.times[replay.rows.start]:.3f} s: {exc}") from exc
+            states.append(state)
+        result, _ = engine.rollout(model, datas, np.array(states), np.stack([replay.ctrl for replay in batch]))
+        expected_time = np.arange(1, nstep + 1) * model.opt.timestep
+        for index, replay, initial, sim in zip(indices, batch, states, result, strict=True):
+            if not np.isfinite(sim).all() or not np.allclose(sim[:, 0], expected_time, atol=1e-9, rtol=0):
+                raise ReplayError(f"{replay.log.name} t={replay.log.times[replay.rows.start]:.3f} s: 仿真提前停止或出现非有限状态")
+            values = np.vstack((initial, sim))[:, replay.log.state_columns]
+            # 将模型位置转回编码器坐标，比较和绘图均以原始观测为准。
+            values -= state_offsets[list(replay.log.state_columns)]
+            grid = np.arange(nstep + 1)
+            predictions[index] = np.column_stack([np.interp(replay.samples, grid, column) for column in values.T])
+    return predictions
+
+
+def fit(cfg, spec, model, params, replays, target_error):
+    nominal = params.as_nominal_vector()
+    low, high = params.get_bounds()
+    widths = high - low
+    x0 = (nominal - low) / widths
+    residual_size = sum((len(replay.samples) - 1) * len(replay.log.signals) for replay in replays)
+
+    n_threads = min(cfg.threads, len(replays))
+    data_jac = None
+    with rollout.Rollout(nthread=n_threads if n_threads > 1 else 0) as engine:
+        datas = [mujoco.MjData(model) for _ in range(n_threads)]
+
+        def replay_at(x):
+            params.update_from_vector(low + widths * x)
+            candidate = enable_gas_springs(sysid.apply_param_modifiers(params, spec.copy()))
+            return predict(candidate, replays, engine, datas, target_error, q_offsets=angle_offsets(params))
+
+        def data_residual(predictions):
+            return np.concatenate(
+                [((sim[1:] - replay.log.measurements[replay.rows][1:]) / replay.scale).ravel()
+                 for replay, sim in zip(replays, predictions, strict=True)]
+            )
+
+        def residual(x):
+            try:
+                values = data_residual(replay_at(x))
+            except ReplayError:
+                # 保持残差维数固定，让求解器收缩到可回放的范围。
+                values = np.full(residual_size, 1e3 / np.sqrt(residual_size))
+            return np.r_[values, cfg.prior_weight * (x - x0)]
+
+        def jacobian(x):
+            nonlocal data_jac
+            base = residual(x)
+            steps = np.where(x <= 0.5, cfg.fd_step, -cfg.fd_step)
+            jac = np.column_stack([(residual(x + delta) - base) / step for delta, step in zip(np.diag(steps), steps, strict=True)])
+            data_jac = jac[:residual_size].copy()
+            return jac
+
+        before = replay_at(x0)
+        result = least_squares(
+            residual, x0, jac=jacobian, bounds=(0.0, 1.0),
+            loss="soft_l1", max_nfev=cfg.max_iters, verbose=2,
+        )
+        after = replay_at(result.x)
+
+    return result, data_jac, before, after
+
+
+def save_results(cfg, spec, params, result, data_jac, replays, before, after):
+    # 只用数据项判断局部可辨识性，先验不能为观测补秩。
+    _, singular, vectors = np.linalg.svd(data_jac, full_matrices=False)
+    resolved = vectors[singular > singular[0] * cfg.sensitivity_rtol]
+    null_fraction = np.clip(1 - np.sum(resolved**2, axis=0), 0, 1)
+    weak = null_fraction > 0.1
+    keys = params.keys()
+    summary = {
+        "converged": bool(result.success),
+        "message": result.message,
+        "function_evaluations": result.nfev,
+        "optimality": float(result.optimality),
+        "parameters_at_bounds": [key for key, hit in zip(keys, result.active_mask, strict=True) if hit],
+        "local_data_jacobian_rank": len(resolved),
+        "parameter_count": len(keys),
+        "joint_angle_offsets_rad": dict(zip(ACTIVE_JOINTS, angle_offsets(params), strict=True)),
+        "singular_values": singular.tolist(),
+        "weak_or_coupled_parameters": [key for key, flagged in zip(keys, weak, strict=True) if flagged],
+        "unresolved_direction_fraction": dict(zip(keys, null_fraction.tolist(), strict=True)),
+        "windows": [],
+    }
+    plotted = []
+    units_by_signal = {}
+    seen = set()
+    for replay, initial, fitted in zip(replays, before, after, strict=True):
+        log = replay.log
+        actual = log.measurements[replay.rows]
+        times = log.times[replay.rows]
+        summary["windows"].append({
+            "log": log.name,
+            "start_s": float(times[0]),
+            "end_s": float(times[-1]),
+            "rmse_before": dict(zip(log.signals, np.sqrt(np.mean((initial[1:] - actual[1:])**2, axis=0)).tolist(), strict=True)),
+            "rmse_after": dict(zip(log.signals, np.sqrt(np.mean((fitted[1:] - actual[1:])**2, axis=0)).tolist(), strict=True)),
+        })
+        if id(log) not in seen:
+            plotted.append((log.name, log.signals, [(times, values) for values in (actual, initial, fitted)]))
+            units_by_signal.update(zip(log.signals, log.units, strict=True))
+            seen.add(id(log))
+
+    cfg.out.mkdir(parents=True, exist_ok=True)
+    fitted_spec = sysid.apply_param_modifiers_spec(params, spec.copy())
+    fitted_spec.compile()
+    fitted_spec.to_file(str(cfg.out / "left_leg_closed_chain.xml"))
+    fitted = {key: param.value for key, param in params.items()}
+    np.savez(cfg.out / "identified_params.npz", **fitted)
+    params.save_to_disk(cfg.out / "params_x_hat.yaml")
+    initial_params = params.copy()
+    initial_params.update_from_vector(initial_params.as_nominal_vector())
+    initial_params.save_to_disk(cfg.out / "params_x_0.yaml")
+    (cfg.out / "fit_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    save_trajectory_curves(cfg.out, "left_leg_closed_chain", plotted, units_by_signal)
+    print(f"[result] 数据雅可比有效秩 {len(resolved)}/{len(keys)}，收敛={result.success}")
+    for key, value, flagged in zip(keys, fitted.values(), weak, strict=True):
+        print(f"  {key:40s} {value.item(): .8g}" + ("  数据约束较弱或与其他参数耦合" if flagged else ""))
+    print(f"[done] {cfg.out}")
+
+
+def validate_config(cfg):
+    if not cfg.data:
+        raise ValueError("CFG.data 至少需要一个 CSV 文件")
+    if cfg.max_iters < 1 or cfg.threads < 1 or cfg.max_windows_per_log < 1:
+        raise ValueError("max_iters、threads 和 max_windows_per_log 必须为正整数")
+    if not np.isfinite(cfg.sample_rate_hz) or cfg.sample_rate_hz <= 0:
+        raise ValueError("sample_rate_hz 必须为有限正数")
+    if cfg.timestamp_grid_tolerance_s is not None and not 0 <= cfg.timestamp_grid_tolerance_s <= 0.5 / cfg.sample_rate_hz:
+        raise ValueError("timestamp_grid_tolerance_s 必须介于零和半个采样周期之间")
+    if cfg.window_seconds is not None and (not cfg.initialize_from_log or not np.isfinite(cfg.window_seconds) or cfg.window_seconds <= 0):
+        raise ValueError("window_seconds 必须为有限正数，并启用 initialize_from_log")
+    if any(sign not in (-1, 1) for sign in (cfg.front_torque_sign, cfg.rear_torque_sign, cfg.wheel_torque_sign)):
         raise ValueError("力矩方向系数必须为 +1 或 -1")
-    if not 0 <= cfg.damping_front0 <= cfg.damping_max or not 0 <= cfg.damping_rear0 <= cfg.damping_max:
-        raise ValueError("CFG damping initial guesses must be inside [0, damping_max]")
-    if not 0 <= cfg.friction_front0 <= cfg.friction_max or not 0 <= cfg.friction_rear0 <= cfg.friction_max:
-        raise ValueError("CFG friction initial guesses must be inside [0, friction_max]")
+    if not 0 < cfg.fd_step < 0.5 or not 0 < cfg.sensitivity_rtol < 1:
+        raise ValueError("fd_step 和 sensitivity_rtol 必须分别位于 (0, 0.5) 和 (0, 1)")
+    if not np.isfinite(cfg.anchor_radius_m) or cfg.anchor_radius_m <= 0 or not np.isfinite(cfg.prior_weight) or cfg.prior_weight < 0:
+        raise ValueError("anchor_radius_m 必须为有限正数，prior_weight 必须为有限非负数")
+    if cfg.fit_spring_preload and not GAS_SPRING_PRELOAD_FORCE / 1000 <= cfg.spring_preload_max_kn < np.inf:
+        raise ValueError("spring_preload_max_kn 必须为有限值且不小于标称预紧力")
 
 
 def main(cfg: SysIDConfig = CFG):
     validate_config(cfg)
-
-    # 输入 MJCF 已经是固定基座、悬空的左腿模型。
-    print(f"[model] SysID MJCF: {cfg.model}")
-    spec = mujoco.MjSpec.from_file(str(cfg.model.resolve()))
-    configure_torque_inputs(spec)
-    configure_gas_spring(spec, SPRING_JOINT)
-    model = spec.compile()
-
-    print(
-        f"[model] nq={model.nq}, nv={model.nv}, nu={model.nu}, "
-        f"neq={model.neq}, nsensordata={model.nsensordata}"
-    )
-    print(f"[model] nominal gas spring law on {SPRING_JOINT}")
-    print("[model] 输入为关节输出端力矩 torque [Nm]")
-
-    initial_state = make_initial_state(model, cfg.initial_state)
-    print(f"[initial] suspended q from {cfg.initial_state}; all qvel=0")
-
-    controls = []
-    measurements = []
-    initial_states = []
-    sequence_names = []
-
+    wheel_input = False
     for path in cfg.data:
-        control_ts, measurement_ts = load_log(
-            path=path,
-            model=model,
-            front_torque_sign=cfg.front_torque_sign,
-            rear_torque_sign=cfg.rear_torque_sign,
-            sample_rate_hz=cfg.sample_rate_hz,
-            filter_cutoff_hz=cfg.filter_cutoff_hz,
-            timestamp_grid_tolerance_s=cfg.timestamp_grid_tolerance_s,
-        )
-        controls.append(control_ts)
-        measurements.append(measurement_ts)
-        # 每次实验都从相同的悬空静置姿态开始。
-        initial_states.append(initial_state.copy())
-        sequence_names.append(path.stem)
-        print(f"[data] loaded {path}: {len(control_ts.times)} samples")
+        with path.open(newline="", encoding="utf-8-sig") as stream:
+            header = next(csv.reader(stream), ())
+            wheel_input |= any(column.strip() == "torque_wheel" for column in header)
+    spec = load_spec(cfg.model, wheel_input=wheel_input)
+    model = spec.compile()
+    params = build_params(cfg, spec, model)
+    rest = make_initial_state(model, cfg.initial_state)
+    target = closure_error(model, rest) if cfg.initialize_from_log else None
+    reference = make_initial_state(model, cfg.initial_state, overrides=cfg.reference_joint_positions) if cfg.initialize_from_log else rest
 
-    ms = sysid.ModelSequences(
-        name="left_leg_closed_chain",
-        spec=spec,
-        sequence_name=sequence_names,
-        initial_state=initial_states,
-        control=controls,
-        sensordata=measurements,
-        allow_missing_sensors=True,
-    )
-
-    params = build_params(cfg)
-
-    # 选择 q 和 dq 作为观测量；默认残差会按测量信号幅值归一化，
-    # 因此通常可以先使用相同权重。
-    enabled_observations = [
-        (f'{ACTIVE_JOINTS["front"]}_qpos', sysid.SignalType.MjStateQPos),
-        (f'{ACTIVE_JOINTS["rear"]}_qpos', sysid.SignalType.MjStateQPos),
-        (f'{ACTIVE_JOINTS["front"]}_qvel', sysid.SignalType.MjStateQVel),
-        (f'{ACTIVE_JOINTS["rear"]}_qvel', sysid.SignalType.MjStateQVel),
-    ]
-
-    n_threads = None if cfg.threads <= 0 else cfg.threads
-    residual_kwargs = dict(
-        models_sequences=[ms],
-        build_model=build_model_with_gas_springs,
-        enabled_observations=enabled_observations,
-        resample_true=True,
-    )
-    if n_threads is not None:
-        residual_kwargs["n_threads"] = n_threads
-
-    residual_fn = sysid.build_residual_fn(**residual_kwargs)
-
-    print("\n[sysid] optimizing 4 parameters:")
-    for name, p in params.parameters.items():
-        print(
-            f"  {name:18s} x0={float(p.value[0]):.6g} "
-            f"[{float(p.min_value[0]):.6g}, {float(p.max_value[0]):.6g}]"
-        )
-
-    opt_params, opt_result = sysid.optimize(
-        initial_params=params,
-        residual_fn=residual_fn,
-        optimizer="scipy_parallel_fd",
-        loss="soft_l1",
-        x_scale="jac",
-        max_iters=cfg.max_iters,
-        check_conditioning=True,
-        verbose=True,
-    )
-
-    print("\n[result]")
-    for name, p in opt_params.parameters.items():
-        print(f"  {name:18s} = {float(p.value[0]):.9g}")
-
-    cfg.out.mkdir(parents=True, exist_ok=True)
-    sysid.save_results(
-        cfg.out,
-        [ms],
-        params,
-        opt_params,
-        opt_result,
-        residual_fn,
-    )
-
-    np.savez(
-        cfg.out / "identified_params.npz",
-        **{
-            name: np.asarray(p.value).copy()
-            for name, p in opt_params.parameters.items()
-        },
-    )
-    save_fit_curves(cfg.out, ms, residual_fn, params, opt_params)
-    print(f"\n[done] results saved to: {cfg.out}")
+    replays = []
+    for path in cfg.data:
+        log = load_log(path, model, cfg)
+        windows = prepare_replays(log, model, reference, cfg)
+        replays.extend(windows)
+        print(f"[data] {path.name}: {len(log.times)} 帧，{len(windows)} 个回放窗口，{len(log.signals)} 路观测")
+    print(f"[model] {cfg.model} · {model.njnt} 个关节 · {model.neq} 个闭链约束 · {params.size} 个待估计量", flush=True)
+    result, data_jac, before, after = fit(cfg, spec, model, params, replays, target)
+    save_results(cfg, spec, params, result, data_jac, replays, before, after)
 
 
 if __name__ == "__main__":

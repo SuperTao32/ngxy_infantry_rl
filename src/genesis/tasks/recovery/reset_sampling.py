@@ -2,6 +2,8 @@
 
 import torch
 
+from assets.robot.gas_spring import GAS_SPRING_COMPONENT_JOINT_NAMES
+
 from .reset_pose import BASE_NAMES, read_reset_pose
 
 
@@ -23,19 +25,23 @@ class RecoveryResetSampler:
         if robot.n_qs != 7 + len(joints) or list(robot.joints[0].qs_idx_local) != list(range(7)):
             raise ValueError("Recovery snapshots require a floating base followed by scalar joints")
         joint_names = {joint.name for joint in joints}
+        spring_signs = dict(zip(env.spring_names, env.gas_spring_extension_sign.tolist(), strict=True))
         templates = []
         for entry in pool:
             pose = read_reset_pose(entry["pose"])
             supplied = set(pose) - set(BASE_NAMES)
-            if supplied != joint_names:
+            missing = joint_names - supplied
+            unknown = supplied - joint_names - GAS_SPRING_COMPONENT_JOINT_NAMES
+            if missing or unknown:
                 raise ValueError(
                     f"{entry['name']}: reset joints must match the robot; "
-                    f"missing={sorted(joint_names - supplied)}, unknown={sorted(supplied - joint_names)}"
+                    f"missing={sorted(missing)}, unknown={sorted(unknown)}"
                 )
             values = [0.0] * robot.n_qs
             values[:7] = [pose[name] for name in BASE_NAMES]
             for joint in joints:
-                values[joint.qs_idx_local[0]] = pose[joint.name]
+                # 存档的气弹簧位移以伸长为正，写入机器人前转换为模型坐标。
+                values[joint.qs_idx_local[0]] = spring_signs.get(joint.name, 1.0) * pose[joint.name]
             templates.append(values)
         self.templates = env.init_qpos.new_tensor(templates)
         self.pose_names = tuple(entry["name"] for entry in pool)

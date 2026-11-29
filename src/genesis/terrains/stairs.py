@@ -7,7 +7,7 @@ from .base import TerrainGeometry
 
 PRESET = "stairs"
 PARAMETER_KEY = "box_stairs"
-PARAMETERS = dict(step_depth=2.0, step_height=0.20, num_steps=1, approach_length=1.0, base_thickness=0.10)
+PARAMETERS = dict(step_depth=2.0, step_height=0.40, num_steps=1, approach_length=1.0, base_thickness=0.10)
 LEVELS = {
     0: {"step_height": 0.20},
 }

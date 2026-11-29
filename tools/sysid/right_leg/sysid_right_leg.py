@@ -245,6 +245,15 @@ def configure_torque_inputs(spec: mujoco.MjSpec) -> None:
         spec.actuator(name).gainprm[0] = 1.0
 
 
+def load_spec(path: Path) -> mujoco.MjSpec:
+    path = path.resolve()
+    spec = mujoco.MjSpec.from_file(str(path))
+    spec.meshdir = str((path.parent / spec.meshdir).resolve())
+    configure_torque_inputs(spec)
+    configure_gas_spring(spec, SPRING_JOINT)
+    return spec
+
+
 def set_joint_scalar(joint_name: str, attr: str):
     def modifier(spec: mujoco.MjSpec, p: sysid.Parameter):
         joint = spec.joint(joint_name)
@@ -328,16 +337,15 @@ def main(cfg: SysIDConfig = CFG):
 
     # 输入 MJCF 已经是固定基座、悬空的右腿模型。
     print(f"[model] SysID MJCF: {cfg.model}")
-    spec = mujoco.MjSpec.from_file(str(cfg.model.resolve()))
-    configure_torque_inputs(spec)
-    configure_gas_spring(spec, SPRING_JOINT)
+    spec = load_spec(cfg.model)
     model = spec.compile()
 
     print(
         f"[model] nq={model.nq}, nv={model.nv}, nu={model.nu}, "
         f"neq={model.neq}, nsensordata={model.nsensordata}"
     )
-    print(f"[model] nominal gas spring law on {SPRING_JOINT}")
+    if spec.joint(SPRING_JOINT) is not None:
+        print(f"[model] nominal gas spring law on {SPRING_JOINT}")
     print("[model] 输入为关节输出端力矩 torque [Nm]")
 
     initial_state = make_initial_state(model, cfg.initial_state)

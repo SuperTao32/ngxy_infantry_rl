@@ -4,7 +4,7 @@
 
 - `suspended_initial_state.npz`：整车悬空静置后的关节位置和零初始速度，左右腿共用。
 - `suspended_initial_state.json`：对应的可读关节表和静置诊断数据。
-- `left_leg/`：左腿辨识输出，运行左腿脚本时创建。
+- `left_leg_full/` 为左腿主动关节、气弹簧滑动关节、闭链 anchor 和编码器零偏的辨识输出目录。
 - `right_leg/`：右腿辨识输出，运行右腿脚本时创建。
 - `wheels/`：双轮辨识输出，运行双轮脚本时创建。
 

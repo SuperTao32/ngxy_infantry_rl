@@ -26,8 +26,7 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 from tools.sysid.gas_spring import configure_gas_spring, enable_gas_springs
-
-SPRING_JOINTS = ("left_spring2_joint", "right_spring2_joint")
+from assets.robot.gas_spring import GAS_SPRING_JOINT_NAMES
 
 
 @dataclass(frozen=True)
@@ -48,9 +47,12 @@ CFG = SettleConfig()
 def make_suspended_model(cfg: SettleConfig) -> mujoco.MjModel:
     """在内存中固定基座；保留原模型的重力、摩擦、阻尼和闭链约束。"""
     spec = mujoco.MjSpec.from_file(str(cfg.model.resolve()))
-    spec.delete(spec.joint("floating_base"))
-    spec.body("base_link").pos = cfg.base_pos
-    for name in SPRING_JOINTS:
+    base = spec.body("base_link")
+    free_joint = next((joint for joint in base.joints if joint.type == mujoco.mjtJoint.mjJNT_FREE), None)
+    if free_joint is not None:
+        spec.delete(free_joint)
+    base.pos = cfg.base_pos
+    for name in GAS_SPRING_JOINT_NAMES:
         configure_gas_spring(spec, name)
     model = enable_gas_springs(spec.compile())
 
@@ -151,7 +153,9 @@ def save_initial_state(
     )
 
     spring_forces = {}
-    for name in SPRING_JOINTS:
+    for name in GAS_SPRING_JOINT_NAMES:
+        if name not in names:
+            continue
         dof = model.joint(name).dofadr[0]
         spring_forces[name] = float(data.qfrc_spring[dof] + data.qfrc_actuator[dof])
 
@@ -200,7 +204,8 @@ def main(cfg: SettleConfig = CFG, view: bool = False) -> None:
         raise ValueError("输出文件后缀必须为 .npz。")
     model = make_suspended_model(cfg)
     print(f"[model] fixed base={cfg.base_pos}, nq={model.nq}, nv={model.nv}")
-    print("[control] motors=0 Nm, gas springs use nominal force law")
+    spring_count = sum(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name) >= 0 for name in GAS_SPRING_JOINT_NAMES)
+    print(f"[control] motors=0 Nm, gas springs={spring_count}")
     data = settle(model, cfg, view=view)
     save_initial_state(model, data, cfg)
 
