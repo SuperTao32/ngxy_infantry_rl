@@ -1,8 +1,8 @@
-"""辨识两个悬空轮的黏性阻尼和库仑摩擦。
+"""辨识两个悬空轮的黏性阻尼、库仑摩擦和轴向转动惯量。
 
 直接加载 wheels.xml，两个轮轴由固定支架支撑，只有轮子可以转动。
-仅优化 damping_left/right 和 friction_left/right；
-直接输入轮轴力矩 torque [Nm]，轮子惯量和关节附加转动惯量 armature 保持固定。
+输入参考轮速 ref_dq [rad/s]，以仿真轮速反馈驱动，联合拟合左右轮的 damping、frictionloss 和 armature。
+各轮的等效轴向惯量是轮体绕轮轴的惯量与关节附加转动惯量 armature 之和。
 
 每次实验的轮轴姿态由 XML 固定，初始速度为零。
 轮角取 CSV 首帧的关节角度 [rad]，拟合使用左右轮角速度 [rad/s]。
@@ -21,11 +21,13 @@ import numpy as np
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(PROJECT_ROOT / "tools/sysid"))
-from filtering import lowpass
-from fit_curves import save_fit_curves
+sys.path.insert(0, str(PROJECT_ROOT))
+from tools.sysid.filtering import align_sample_grid, lowpass
+from tools.sysid.fit_curves import save_fit_curves
+
 WHEEL_JOINTS = {side: f"{side}_wheel_joint" for side in ("left", "right")}
 WHEEL_ACTUATORS = {side: f"{joint}_ctrl" for side, joint in WHEEL_JOINTS.items()}
+JOINT_PARAMETER_FIELDS = {"damping": "damping", "friction": "frictionloss", "armature": "armature"}
 OBSERVATIONS = [
     (f"{joint}_qvel", sysid.SignalType.MjStateQVel)
     for joint in WHEEL_JOINTS.values()
@@ -38,51 +40,70 @@ class SysIDConfig:
     data: tuple[Path, ...]
     out: Path
 
-    # 实机力矩方向与模型关节轴方向不同时，用此系数修正符号。
+    # 速度反馈增益，与采集时实机使用的增益一致 [N·m·s/rad]。
+    wheel_kd: float = 0.3
+
+    # 供使用力矩输入的串口实时验证读取。
     left_torque_sign: float = 1.0
     right_torque_sign: float = 1.0
 
     damping_left0: float = 0.001  # 单位为 Nms/rad；初值取大于零下界的数值。
     damping_right0: float = 0.001
-    damping_max: float = 0.1
+    damping_max: float = 0.5
     friction_left0: float = 0.023  # 单位为 Nm，初值来自 MJCF 中的轮关节。
     friction_right0: float = 0.023
     friction_max: float = 1.0
 
-    # 离线力矩/速度滤波；None 关闭，截止频率需高于要辨识的运动频段。
+    # 对实测速度做离线滤波；None 关闭。参考轮速保留原值。
     sample_rate_hz: float = 1000.0
     filter_cutoff_hz: float | None = 50.0
+    timestamp_grid_tolerance_s: float | None = None
 
-    max_iters: int = 100
+    max_iters: int = 30
     threads: int = 0
+    armature_left0: float = 0.001  # 单位为 kg·m²，初值来自双轮 MJCF。
+    armature_right0: float = 0.001
+    armature_max: float = 0.1
 
 
-# 在此填写包含轮轴力矩和运动数据的轨迹路径。
+# 在此填写包含参考轮速和实测运动数据的轨迹路径。
 CFG = SysIDConfig(
-    model=PROJECT_ROOT / "assets/robot/wheelbipeV14_2/mjcf/wheels.xml",
+    model=PROJECT_ROOT / "assets/robot/ngxy_infantry_v1/mjcf/wheels.xml",
     data=(
-        # PROJECT_ROOT / "logs/sysid/wheels_forward.csv",
-        # PROJECT_ROOT / "logs/sysid/wheels_reverse.csv",
+        PROJECT_ROOT / "logs/sysid/wheels_20261210_203439.csv",
+        PROJECT_ROOT / "logs/sysid/wheels_20261210_203911.csv",
     ),
     out=PROJECT_ROOT / "tools/sysid/results/wheels",
+    sample_rate_hz=500.0,
+    timestamp_grid_tolerance_s=0.001,  # 串口日志的 MCU 时间戳以毫秒记录。
 )
 
 
-def load_wheel_spec(cfg: SysIDConfig) -> mujoco.MjSpec:
-    """加载双轮专用模型，使用单位增益将 ctrl 直接作为轮轴力矩 [Nm]。"""
+def load_wheel_spec(cfg: SysIDConfig, *, torque_control: bool = False) -> mujoco.MjSpec:
+    """加载双轮专用模型，配置使用参考轮速的反馈执行器。"""
     spec = mujoco.MjSpec.from_file(str(cfg.model.resolve()))
     # 确保导出的模型在结果目录中也能找到网格资源。
     spec.meshdir = str((cfg.model.resolve().parent / spec.meshdir).resolve())
     for name in WHEEL_ACTUATORS.values():
-        spec.actuator(name).gainprm[0] = 1.0
+        actuator = spec.actuator(name)
+        if actuator is None:
+            raise ValueError(f"模型中找不到轮轴执行器 {name}")
+        if torque_control:
+            actuator.set_to_motor()
+        else:
+            # 将关节速度反馈增益换算到执行器坐标，轮轴输出力矩仍按 wheel_kd 计算。
+            gear_squared = float(actuator.gear[0]) ** 2
+            if not gear_squared > 0:
+                raise ValueError(f"{name}: 速度控制需要非零的关节传动比")
+            actuator.set_to_velocity(kv=cfg.wheel_kd / gear_squared)
     return spec
 
 
 def load_log(path: Path, model: mujoco.MjModel, cfg: SysIDConfig):
-    """读取力矩和速度观测，并用首帧角度构造初始状态。"""
-    raw = np.atleast_1d(np.genfromtxt(path, delimiter=",", names=True, dtype=float))
+    """读取参考轮速和实测速度，并用首帧角度构造初始状态。"""
+    raw = np.atleast_1d(np.genfromtxt(path, delimiter=",", names=True, dtype=float, encoding="utf-8-sig"))
     columns = raw.dtype.names or ()
-    input_columns = ("time", "torque_left", "torque_right")
+    input_columns = ("time", "ref_dq_left", "ref_dq_right")
     required = (*input_columns, *(f"q_{side}" for side in WHEEL_JOINTS))
     missing = [name for name in required if name not in columns]
     if missing:
@@ -99,6 +120,8 @@ def load_log(path: Path, model: mujoco.MjModel, cfg: SysIDConfig):
     t = raw["time"] - raw["time"][0]
     if np.any(np.diff(t) <= 0):
         raise ValueError(f"{path}: time must be strictly increasing")
+    if cfg.filter_cutoff_hz is not None and cfg.timestamp_grid_tolerance_s is not None:
+        t = align_sample_grid(t, cfg.sample_rate_hz, path, tolerance_s=cfg.timestamp_grid_tolerance_s)
 
     q0 = model.qpos0.copy()
     speeds = []
@@ -114,10 +137,9 @@ def load_log(path: Path, model: mujoco.MjModel, cfg: SysIDConfig):
         speeds.append(np.gradient(values, t) if source == angle_column else values)
 
     ctrl = np.zeros((len(t), model.nu))
-    for side, sign in (("left", cfg.left_torque_sign), ("right", cfg.right_torque_sign)):
-        ctrl[:, model.actuator(WHEEL_ACTUATORS[side]).id] = sign * lowpass(
-            t, raw[f"torque_{side}"], cfg.sample_rate_hz, cfg.filter_cutoff_hz
-        )
+    for side, name in WHEEL_ACTUATORS.items():
+        motor = model.actuator(name).id
+        ctrl[:, motor] = raw[f"ref_dq_{side}"] * model.actuator_gear[motor, 0]
     control = sysid.TimeSeries.from_control_names(t, ctrl, model)
     measured = sysid.TimeSeries.from_names(t, np.column_stack(speeds), model, names=OBSERVATIONS)
 
@@ -137,19 +159,18 @@ def set_joint_parameter(joint_name: str, attr: str):
     return modifier
 
 
-def build_params(cfg: SysIDConfig) -> sysid.ParameterDict:
+def build_params(cfg: SysIDConfig, *, include_armature: bool = True) -> sysid.ParameterDict:
     params = sysid.ParameterDict()
-    for quantity, attr, upper in (
-        ("damping", "damping", cfg.damping_max),
-        ("friction", "frictionloss", cfg.friction_max),
-    ):
+    for quantity, attr in JOINT_PARAMETER_FIELDS.items():
+        if quantity == "armature" and not include_armature:
+            continue
         for side, joint in WHEEL_JOINTS.items():
             name = f"{quantity}_{side}"
             params.add(sysid.Parameter(
                 name,
                 nominal=getattr(cfg, f"{name}0"),
                 min_value=0.0,
-                max_value=upper,
+                max_value=getattr(cfg, f"{quantity}_max"),
                 modifier=set_joint_parameter(joint, attr),
             ))
     return params
@@ -161,11 +182,11 @@ def validate_config(cfg: SysIDConfig) -> None:
     for path in (cfg.model, *cfg.data):
         if not path.is_file():
             raise FileNotFoundError(path)
-    if cfg.left_torque_sign not in (-1, 1) or cfg.right_torque_sign not in (-1, 1):
-        raise ValueError("力矩方向系数必须为 +1 或 -1")
+    if not np.isfinite(cfg.wheel_kd) or cfg.wheel_kd <= 0:
+        raise ValueError("wheel_kd 必须为有限正数")
     if cfg.max_iters <= 0:
         raise ValueError("max_iters must be positive")
-    for quantity in ("damping", "friction"):
+    for quantity in JOINT_PARAMETER_FIELDS:
         upper = getattr(cfg, f"{quantity}_max")
         if not np.isfinite(upper) or upper <= 0:
             raise ValueError(f"{quantity}_max must be finite and positive")
@@ -181,7 +202,7 @@ def main(cfg: SysIDConfig = CFG) -> None:
     if (model.nq, model.nv, model.nu) != (2, 2, 2):
         raise ValueError("The fixed-leg model must have exactly two wheel joints and actuators")
     print(f"[model] 固定轮轴模型：{cfg.model}，nq={model.nq}, nv={model.nv}, nu={model.nu}")
-    print("[model] 输入为轮轴输出端力矩 torque [Nm]")
+    print(f"[model] 速度反馈，输入为 ref_dq [rad/s]，Kd={cfg.wheel_kd:g}")
     print("[initial] 轮轴姿态由 XML 固定，轮角取 CSV 首帧，qvel=0")
 
     controls, measurements, initial_states = [], [], []
@@ -208,7 +229,7 @@ def main(cfg: SysIDConfig = CFG) -> None:
         residual_kwargs["n_threads"] = cfg.threads
     residual_fn = sysid.build_residual_fn(**residual_kwargs)
     params = build_params(cfg)
-    print("[sysid] 仅拟合左右轮角速度，辨识 damping_left/right 和 friction_left/right")
+    print("[sysid] 用左右轮角速度辨识 damping、friction 和 armature")
     opt_params, opt_result = sysid.optimize(
         initial_params=params,
         residual_fn=residual_fn,
@@ -230,6 +251,11 @@ def main(cfg: SysIDConfig = CFG) -> None:
     })
     for name, parameter in opt_params.parameters.items():
         print(f"  {name:20s} = {float(parameter.value[0]):.9g}")
+    for side, joint in WHEEL_JOINTS.items():
+        dof = model.joint(joint).dofadr[0]
+        wheel_inertia = model.dof_M0[dof] - model.dof_armature[dof]
+        equivalent_inertia = wheel_inertia + opt_params[f"armature_{side}"].value.item()
+        print(f"  {side} 等效轴向惯量 = {equivalent_inertia:.9g} kg·m²")
     save_fit_curves(cfg.out, sequences, residual_fn, params, opt_params)
     print(f"[done] {cfg.out}")
 

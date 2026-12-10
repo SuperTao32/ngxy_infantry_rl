@@ -42,11 +42,6 @@ def configure_gas_spring(spec: mujoco.MjSpec, joint_name: str) -> bool:
     return True
 
 
-def set_gas_spring_preload(spec: mujoco.MjSpec, joint_name: str, preload_force: float) -> None:
-    """Update the configured actuator's preload in newtons."""
-    spec.actuator(f"{joint_name}_ctrl").biasprm[2] = preload_force
-
-
 def _gas_spring_bias(model, data, actuator_id):
     if model.actuator_group[actuator_id] != _SPRING_ACTUATOR_GROUP:
         return 0.0

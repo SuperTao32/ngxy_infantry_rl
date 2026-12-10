@@ -1,0 +1,48 @@
+<mujoco model="ngxy_infantry_v1_sysid_wheels_fixed">
+  <compiler angle="radian" meshdir="../meshes/" />
+  <option timestep="0.002" gravity="0 0 -9.81" />
+
+  <!-- 轮轴机械固定，仅保留左右轮两个转动自由度。 -->
+  <default>
+    <joint type="hinge" axis="0 1 0" ref="0" limited="false"
+           damping="0" frictionloss="0.023" armature="0.001" />
+    <geom contype="0" conaffinity="0" group="1" density="0"
+          rgba="0.792157 0.819608 0.933333 1" />
+    <motor gear="1" forcelimited="true" forcerange="-5 5" />
+  </default>
+
+  <asset>
+    <mesh name="left_wheel_link" file="left_wheel_link.STL" />
+    <mesh name="right_wheel_link" file="right_wheel_link.STL" />
+  </asset>
+
+  <worldbody>
+    <!-- 支架位姿取自 v1 整车在车身固定于 z=1 m 时的悬空静置结果，轮角置零。
+         实机夹具姿态不同时，可修改对应支架的 pos 和 quat。 -->
+    <body name="left_wheel_mount" pos="0.06147223387807815 0.233596 0.7702772590188991"
+          quat="0.9950038454655841 0 0.09983660405232159 0">
+      <body name="left_wheel_link">
+        <joint name="left_wheel_joint" />
+        <inertial pos="0.00013 -0.020512 -0.000104" mass="0.588"
+                  fullinertia="0.000468488 0.000752144 0.000468117 1.019e-06 -7.19e-07 -8.05e-07" />
+        <geom name="left_wheel_link_visual" type="mesh" mesh="left_wheel_link" quat="0.5 -0.5 -0.5 -0.5" />
+      </body>
+    </body>
+
+    <body name="right_wheel_mount" pos="0.06130703918327411 -0.233596 0.7702018767455397"
+          quat="0.9949729922002335 0 0.10014362082586292 0">
+      <body name="right_wheel_link">
+        <joint name="right_wheel_joint" />
+        <inertial pos="0.00013 0.020512 -0.000104" mass="0.588"
+                  fullinertia="0.000468488 0.000752144 0.000468117 -1.019e-06 -7.19e-07 8.05e-07" />
+        <geom name="right_wheel_link_visual" type="mesh" mesh="right_wheel_link" quat="0.5 -0.5 -0.5 -0.5" />
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- ctrl 直接输入轮轴力矩 [N·m]，限幅为 ±5 N·m。 -->
+  <actuator>
+    <motor name="left_wheel_joint_ctrl" joint="left_wheel_joint" />
+    <motor name="right_wheel_joint_ctrl" joint="right_wheel_joint" />
+  </actuator>
+</mujoco>

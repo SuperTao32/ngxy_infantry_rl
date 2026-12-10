@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""接收 500 Hz Sysid_log 固定二进制包，校验 CRC 后保存 CSV。"""
+"""接收 500 Hz Sysid_log 二进制帧，校验 CRC 后保存控制参考量和实测状态。"""
 
 import argparse
 import csv
@@ -110,7 +110,9 @@ class CsvRecorder(FrameDecoder):
     def __init__(self, output, data_len=DEFAULT_DATA_LEN, *, channels=LEG_CHANNELS):
         super().__init__(self.write_frame, data_len)
         if data_len == DEFAULT_DATA_LEN:
-            columns = [f"{quantity}_{channel}" for quantity in ("torque", "q", "dq") for channel in channels]
+            channels = tuple(channels)
+            reference = "ref_dq" if channels == TARGET_CHANNELS["wheels"] else "ref_q"
+            columns = [f"{quantity}_{channel}" for quantity in (reference, "q", "dq") for channel in channels]
         else:
             columns = [f"value_{i}" for i in range(data_len // 4 - 1)]
         self.writer = csv.writer(output)
@@ -143,7 +145,7 @@ def receive(port, output, recorder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=TARGET_CHANNELS, help="采集对象，决定默认文件名前缀和 28 字节格式的 CSV 表头")
+    parser.add_argument("--target", choices=TARGET_CHANNELS, help="采集对象，决定文件名前缀和参考量表头（腿 ref_q，双轮 ref_dq）")
     parser.add_argument("--port", default=DEFAULT_PORT, help="串口，例如 /dev/ttyUSB0 或 COM3")
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD, help="波特率，默认 921600")
     parser.add_argument("--data-len", type=int, default=DEFAULT_DATA_LEN, help="固件 config.data_len，默认 28；数据为 uint32 时间戳 + float 数组")

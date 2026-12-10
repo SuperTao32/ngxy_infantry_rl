@@ -4,6 +4,25 @@ import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
 
+def align_sample_grid(t, sample_rate_hz, path, *, tolerance_s=None):
+    """校验相对时间戳并按采样序号对齐，默认容差为 1 ms 与半周期中的较小值。"""
+    if not np.isfinite(sample_rate_hz) or sample_rate_hz <= 0:
+        raise ValueError("sample_rate_hz must be positive and finite")
+    half_period = 0.5 / sample_rate_hz
+    if tolerance_s is None:
+        tolerance_s = min(0.001, half_period)
+    if not 0 <= tolerance_s <= half_period:
+        raise ValueError("timestamp_grid_tolerance_s must be between zero and half a sample period")
+    grid = np.arange(len(t)) / sample_rate_hz
+    error = np.max(np.abs(t - grid))
+    if error > tolerance_s + 1e-9:
+        raise ValueError(
+            f"{path}: 时间戳偏离 {sample_rate_hz:g} Hz 网格 {error * 1000:.3f} ms，"
+            "请检查丢帧或采样率"
+        )
+    return grid
+
+
 def lowpass(t, values, sample_rate_hz=500.0, cutoff_hz=50.0):
     """四阶 Butterworth 双向零相位滤波；cutoff_hz=None 关闭。
 

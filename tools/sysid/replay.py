@@ -1,322 +1,175 @@
-"""在 Genesis 回放左腿 SysID 日志并交互调整模型参数。"""
+"""在同一个窗口查看左腿、右腿或双轮日志的 MuJoCo 仿真画面和回放曲线。"""
 
 from __future__ import annotations
 
 import argparse
+import csv
 from dataclasses import dataclass, replace
-import math
 from pathlib import Path
-from queue import Empty, SimpleQueue
-import time
+import sys
 
+import mujoco
+from mujoco import sysid
 import numpy as np
 
-from assets.robot.gas_spring import GAS_SPRING_STROKE_AT_ZERO_POSITION
-from src.genesis.utils.gas_spring import gas_spring_extension_signs, gas_spring_force
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.sysid.fitted_params import load_params
+from tools.sysid.gas_spring import enable_gas_springs
+from tools.sysid.legs import sysid_leg
+from tools.sysid.wheels import sysid_wheels
+
+
+TARGETS = tuple(f"{side}_leg" for side in sysid_leg.CONFIGS) + ("wheels",)
+STATE = mujoco.mjtState.mjSTATE_FULLPHYSICS
 
 
 @dataclass(frozen=True)
-class Parameters:
-    joints: tuple[tuple[float, ...], ...]  # 依次为每个关节的摩擦、阻尼、armature。
-    spring: tuple[float, ...]
-    offsets: tuple[float, float]
-
-    def validate(self):
-        mechanical = (*np.ravel(self.joints), *self.spring)
-        if any(not math.isfinite(value) or value < 0 for value in mechanical):
-            raise ValueError("Joint and spring parameters must be finite and nonnegative.")
-        if not all(map(math.isfinite, self.offsets)):
-            raise ValueError("Encoder offsets must be finite.")
-
-
-JOINT_FIELDS = ("frictionloss", "damping", "armature")
-SPRING_FIELDS = ("preload_force", "stiffness", "quadratic_stiffness", "damping", "max_compression", "stroke_at_zero_position")
-
-
-@dataclass(frozen=True)
-class Segment:
+class ReplayResult:
+    path: Path
     start: float
     end: float
-    recorded_times: np.ndarray
-    recorded: np.ndarray
-    times: np.ndarray
+    states: np.ndarray
+    measured_times: np.ndarray
     measured: np.ndarray
-    controls: np.ndarray
-    initial_state: np.ndarray
+    simulated: np.ndarray
+    reference_times: np.ndarray
+    references: np.ndarray
+    signals: tuple[str, ...]
+    params: np.ndarray
 
+    @property
+    def times(self):
+        return self.states[:, 0]
 
-@dataclass(frozen=True)
-class Snapshot:
-    path: Path
-    duration: float
-    segment: Segment
-    history: np.ndarray
-    index: int
-    playing: bool
-    message: str
-    rmse: tuple[float, ...]
+    @property
+    def rmse(self):
+        return np.sqrt(np.mean((self.simulated - self.measured)**2, axis=0))
 
 
 class Replay:
-    def __init__(self, gs, *, show_viewer, model_path=None, initial_state=None):
-        from .left_leg import sysid_left_leg as left
-        from src.genesis.config import get_env_cfg
+    def __init__(self, target, *, model_path=None, sample_rate_hz=None, params_path=None):
+        self.is_wheels = target == "wheels"
+        cfg = sysid_wheels.CFG if self.is_wheels else sysid_leg.CONFIGS[target.removesuffix("_leg")]
+        if model_path is not None:
+            cfg = replace(cfg, model=model_path)
+        if sample_rate_hz is not None:
+            if not np.isfinite(sample_rate_hz) or sample_rate_hz <= 0:
+                raise ValueError("sample_rate_hz 必须为有限正数")
+            cfg = replace(cfg, sample_rate_hz=sample_rate_hz)
 
-        self.left = left
-        cfg = replace(
-            left.CFG, model=model_path or left.CFG.model, initial_state=initial_state or left.CFG.initial_state,
-            timestamp_grid_tolerance_s=None,
-        )
-        self.cfg = cfg
-        self.model = left.load_spec(cfg.model, wheel_input=True).compile()
-        self.dt = 1.0 / cfg.sample_rate_hz
-        self.reference = left.make_initial_state(self.model, cfg.initial_state, overrides=cfg.reference_joint_positions)
-        self.target_error = left.closure_error(self.model, left.make_initial_state(self.model, cfg.initial_state))
-
-        self.scene = gs.Scene(
-            sim_options=gs.options.SimOptions(dt=self.dt, substeps=2),
-            rigid_options=gs.options.RigidOptions(enable_collision=False, tolerance=1e-5),
-            viewer_options=gs.options.ViewerOptions(
-                res=(1440, 900), refresh_rate=30, realtime_factor=None,
-                enable_default_keybinds=False, enable_help_text=False,
-                camera_pos=(1.55, -2.4, 1.65), camera_lookat=(0.32, 0.13, 0.78), camera_fov=31,
-            ),
-            show_viewer=show_viewer,
-        )
-        self.robot = self.scene.add_entity(gs.morphs.MJCF(file=str(cfg.model)))
-        self.scene.build()
-
-        self.joint_names = tuple(self.model.joint(index).name for index in range(self.model.njnt))
-        self.dofs = [self.robot.get_joint(name).dof_start - self.robot.dof_start for name in self.joint_names]
-        spring_names = (left.SPRING_JOINT,) if left.SPRING_JOINT in self.joint_names else ()
-        driven_names = (*left.ACTIVE_JOINTS.values(), left.WHEEL_JOINT, *spring_names)
-        self.drive_dofs = [self.dofs[self.joint_names.index(name)] for name in driven_names]
-        self.control_columns = [
-            self.model.actuator(name).id for name in (*left.ACTIVE_ACTUATORS.values(), left.WHEEL_ACTUATOR)
-        ]
-        self.angle_columns = [1 + self.model.joint(name).qposadr[0] for name in left.ACTIVE_JOINTS.values()]
-        self.speed_columns = [1 + self.model.nq + self.model.joint(name).dofadr[0] for name in left.ACTIVE_JOINTS.values()]
-        self.read_dofs = self.drive_dofs[:2]
-        self.spring_dofs = self.drive_dofs[3:]
-        self.spring_signs = self.robot.get_dofs_position().new_tensor(gas_spring_extension_signs(self.robot, spring_names))
-        unlimited = self.drive_dofs[2:]
-        self.robot.set_dofs_force_range([-math.inf] * len(unlimited), [math.inf] * len(unlimited), unlimited)
-
-        joint_values = [getattr(self.robot, f"get_dofs_{name}")(self.dofs).tolist() for name in JOINT_FIELDS]
-        env_cfg = get_env_cfg()
-        spring_values = [env_cfg[f"gas_spring_{name}"] for name in SPRING_FIELDS[:-1]]
-        self.defaults = Parameters(
-            tuple(zip(*joint_values, strict=True)),
-            (*spring_values, GAS_SPRING_STROKE_AT_ZERO_POSITION),
-            (0.0, 0.0),
-        )
-        self.parameters = self.defaults
-        self.spring = dict(zip(SPRING_FIELDS, self.defaults.spring, strict=True))
-        self.logs = {}
-        self.playing = False
-        self.loop = False
-        self.speed = 1.0
-        self.message = ""
-        self.commands = SimpleQueue()
-
-    def open(self, path, start=0.0, end=None):
-        if path not in self.logs:
-            self.logs[path] = self.left.load_log(path, self.model, self.cfg)
-        log = self.logs[path]
-        segment = self.prepare(log, start, float(log.times[-1]) if end is None else end, self.parameters.offsets)
-        self.path, self.log = path, log
-        self.restart(segment)
-        self.playing = False
-
-    def prepare(self, log, start, end, offsets):
-        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end <= log.times[-1] + 1e-9):
-            raise ValueError(f"Enter a playback range within 0 to {log.times[-1]:.3f} s.")
-        row = int(np.searchsorted(log.times, start - 1e-9))
-        start = float(log.times[row])
-        steps = math.floor((end - start) / self.dt + 1e-8)
-        if steps < 1:
-            raise ValueError("Playback range must contain at least one simulation step.")
-        times = start + np.arange(steps + 1) * self.dt
-        seed = self.reference.copy()
-        seed[list(log.state_columns)] = log.measurements[row]
-        seed[self.angle_columns] += offsets
-        seed = self.left.project_initial_state(self.model, seed, self.target_error)
-
-        columns = [log.state_columns.index(column) for column in self.angle_columns + self.speed_columns]
-        observed = log.measurements[:, columns]
-        inputs = log.controls[:, self.control_columns]
-        measured = np.column_stack([np.interp(times, log.times, values) for values in observed.T])
-        controls = np.column_stack([np.interp(times, log.times, values) for values in inputs.T])
-        rows = slice(row, np.searchsorted(log.times, end + 1e-9, side="right"))
-        recorded = np.column_stack((observed[rows], inputs[rows, :2]))
-        return Segment(start, end, log.times[rows], recorded, times, measured, controls, seed)
-
-    def restart(self, segment):
-        self.scene.reset()
-        q, dq = np.split(segment.initial_state[1:], [self.model.nq])
-        self.robot.set_dofs_position(q, self.dofs, zero_velocity=True)
-        self.robot.set_dofs_velocity(dq, self.dofs)
-        self.segment = segment
-        self.history = np.empty_like(segment.measured)
-        self.index = 0
-        self.failed = False
-        self.error_sum = np.zeros(self.history.shape[1])
-        self.record_sample()
-        self.message = ""
-
-    def replay(self, start, end, parameters):
-        parameters.validate()
-        segment = self.prepare(self.log, start, end, parameters.offsets)
-        self.set_parameters(parameters, preserve_velocity=False)
-        self.restart(segment)
-        self.playing = True
-
-    def apply(self, parameters):
-        parameters.validate()
-        segment = None
-        if parameters.offsets != self.parameters.offsets:
-            segment = self.prepare(self.log, self.segment.start, self.segment.end, parameters.offsets)
-        self.set_parameters(parameters, preserve_velocity=segment is None)
-        if segment is not None:
-            self.restart(segment)
-            self.message = "Offsets applied. Playback returned to the start of the range."
+        if self.is_wheels:
+            self.spec = sysid_wheels.load_wheel_spec(cfg)
+            actuators = sysid_wheels.WHEEL_ACTUATORS
         else:
-            self.message = "Parameters applied."
+            self.spec = sysid_leg.load_spec(cfg)
+            actuators = cfg.active_actuators
+        self.cfg = cfg
+        self.model = self.spec.compile()
+        self.motors = [self.model.actuator(name).id for name in actuators.values()]
 
-    def set_parameters(self, parameters, *, preserve_velocity):
-        for field, values, previous in zip(JOINT_FIELDS, zip(*parameters.joints), zip(*self.parameters.joints), strict=True):
-            if values != previous:
-                # Genesis 刷新 armature 相关惯量时会重新设置姿态，保留热调前的速度。
-                velocity = self.robot.get_dofs_velocity() if field == "armature" and preserve_velocity else None
-                getattr(self.robot, f"set_dofs_{field}")(values, self.dofs)
-                if velocity is not None:
-                    self.robot.set_dofs_velocity(velocity)
-        self.parameters = parameters
-        self.spring = dict(zip(SPRING_FIELDS, parameters.spring, strict=True))
+        default_path = cfg.out / "identified_params.npz"
+        self.params_path = default_path if params_path is None and default_path.is_file() else params_path
+        self.params = load_params(cfg, self.params_path)
 
-    def toggle_playing(self):
-        if self.failed or self.index == len(self.segment.times) - 1:
-            self.restart(self.segment)
-        self.playing = not self.playing
+    def run(self, path: Path, start=0.0, end=None, values=None) -> ReplayResult:
+        if self.is_wheels:
+            control, measured, initial = sysid_wheels.load_log(path, self.model, self.cfg)
+        else:
+            control, measured, initial = sysid_leg.load_sequence(path, self.model, self.cfg)
 
-    def record_sample(self):
-        q = np.asarray(self.robot.get_dofs_position(self.read_dofs).tolist())
-        dq = self.robot.get_dofs_velocity(self.read_dofs).tolist()
-        self.history[self.index] = (*(q - self.parameters.offsets), *dq)
-        self.error_sum += (self.history[self.index] - self.segment.measured[self.index]) ** 2
+        duration = float(measured.times[-1])
+        end = duration if end is None else end
+        if duration < end <= duration + 1e-9:
+            end = duration
+        if not 0 <= start < end <= duration:
+            raise ValueError(f"{path}: 回放区间须位于 0 到 {duration:g} s 内，且结束时间大于开始时间")
 
-    def step(self):
-        controls = tuple(self.segment.controls[self.index])
-        if self.spring_dofs:
-            q = self.robot.get_dofs_position(self.spring_dofs)
-            dq = self.robot.get_dofs_velocity(self.spring_dofs)
-            force = gas_spring_force(q, dq, extension_sign=self.spring_signs, **self.spring)
-            controls += (force.item(),)
-        self.robot.control_dofs_force(controls, self.drive_dofs)
-        self.scene.step(update_visualizer=False)
-        if self.scene.rigid_solver.get_error_envs_mask().any().item():
-            raise RuntimeError("Genesis reported a physics error.")
-        self.index += 1
-        self.record_sample()
-        if self.index == len(self.segment.times) - 1:
-            self.playing = False
-            self.message = "Playback finished."
+        params = self.params.copy()
+        if values is not None:
+            values = np.asarray(values, dtype=float)
+            if values.shape != (params.size,) or not np.isfinite(values).all() or (values < 0).any():
+                raise ValueError("辨识参数须为有限非负数")
+            params.update_from_vector(values)
+        model = enable_gas_springs(sysid.apply_param_modifiers(params, self.spec.copy()))
+        inputs = control.resample(target_dt=model.opt.timestep)
+        trajectory, = sysid.sysid_rollout(model, mujoco.MjData(model), inputs, initial)
+        state = trajectory.state
+        # SysID 用最后一帧作观测终点，实际施加的控制比采样点少一帧。
+        expected = initial[0] + model.opt.timestep * np.arange(1, len(trajectory.control.times) + 1)
+        if state.times.shape != expected.shape or not np.isfinite(state.data).all() or not np.allclose(
+            state.times, expected, rtol=0, atol=1e-8,
+        ):
+            raise RuntimeError(f"{path}: MuJoCo 回放提前停止或出现非有限状态")
 
-    def snapshot(self):
-        # 已发布的前缀只读。下一轮回放会分配新的 history。
-        return Snapshot(
-            self.path, float(self.log.times[-1]), self.segment, self.history[:self.index + 1],
-            self.index, self.playing, self.message, tuple(np.sqrt(self.error_sum / (self.index + 1))),
+        # 拟合从第一步仿真输出开始比较，在实测时间点插值仿真结果。
+        samples = (measured.times >= max(start, state.times[0]) - 1e-9) & (measured.times <= min(end, state.times[-1]) + 1e-9)
+        times = measured.times[samples]
+        if not times.size:
+            raise ValueError(f"{path}: 所选区间内没有可比较的实测帧")
+        signals = tuple(measured.signal_mapping)
+        indices = [1 + state.get_indices(signal)[1][0] for signal in signals]
+        simulated = np.column_stack([np.interp(times, state.times, state.data[:, i]) for i in indices])
+        frames = np.vstack((initial, state.data))
+        # 区间起点介于两步之间时，用该时刻之前最近的姿态作为首帧。
+        first = np.searchsorted(frames[:, 0], start + 1e-9, side="right") - 1
+        last = np.searchsorted(frames[:, 0], end + 1e-9, side="right")
+        references = control.data[:, self.motors] / self.model.actuator_gear[self.motors, 0]
+        return ReplayResult(
+            path, start, end, frames[first:last], times, measured.data[samples], simulated,
+            control.times, references, signals, params.as_vector(),
         )
 
-    def run_viewer(self, panel):
-        viewer = self.scene.viewer
-        next_step = next_draw = time.monotonic()
-        while viewer.is_alive():
-            try:
-                while True:
-                    self.commands.get_nowait()()
-                    next_step = time.monotonic()
-            except Empty:
-                pass
-            except (ValueError, OSError) as exc:
-                self.message = str(exc)
 
-            now = time.monotonic()
-            if self.playing and now >= next_step:
-                try:
-                    self.step()
-                    if not self.playing and self.loop:
-                        self.restart(self.segment)
-                        self.playing = True
-                except RuntimeError as exc:
-                    self.playing = False
-                    self.failed = True
-                    self.message = str(exc)
-                next_step = max(next_step + self.dt / self.speed, now - 0.05)
-
-            if now >= next_draw:
-                panel.snapshot = self.snapshot()
-                viewer.update(force=not self.playing)
-                next_draw = now + 1 / 30
-            if self.playing:
-                delay = min(next_step, next_draw) - time.monotonic()
-            else:
-                next_step = now
-                delay = next_draw - time.monotonic()
-            if delay > 0:
-                time.sleep(min(delay, 0.01))
+def find_logs(directory: Path, target: str) -> list[Path]:
+    columns = {"ref_dq_left", "ref_dq_right"} if target == "wheels" else {"ref_q_front", "ref_q_rear"}
+    paths = []
+    for path in sorted(directory.glob(f"{target}*.csv")):
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            if columns.issubset(next(csv.reader(stream), ())):
+                paths.append(path.resolve())
+    return paths
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--log", type=Path, help="初始左腿 CSV，默认选择 logs/sysid 中的 left_leg_swing.csv 或第一个左腿日志")
-    parser.add_argument("--log-dir", type=Path, default=Path("logs/sysid"), help="扫描 left_leg*.csv 的目录")
-    parser.add_argument("--start", type=float, default=0.0, help="回放起始时间，相对于 CSV 首帧，单位 s")
-    parser.add_argument("--end", type=float, help="回放结束时间，相对于 CSV 首帧，单位 s")
-    parser.add_argument("--model", type=Path, help="左腿 MJCF，默认与离线辨识一致")
-    parser.add_argument("--initial-state", type=Path, help="配套悬空初态 NPZ，默认与离线辨识一致")
-    parser.add_argument("--gpu", action="store_true", help="使用 Genesis GPU 后端，默认 CPU")
-    parser.add_argument("--no-vis", action="store_true", help="无窗口运行一遍并打印 RMSE")
+    parser.add_argument("--target", choices=TARGETS, default="left_leg", help="回放对象，默认 left_leg")
+    parser.add_argument("--log", type=Path, help="回放 CSV，缺省时选择目录中匹配对象的首份参考值日志")
+    parser.add_argument("--log-dir", type=Path, default=Path("logs/sysid"), help="可切换日志的目录")
+    parser.add_argument("--start", type=float, default=0.0, help="显示区间起始时间，相对于 CSV 首帧，单位 s")
+    parser.add_argument("--end", type=float, help="显示区间结束时间，相对于 CSV 首帧，单位 s")
+    parser.add_argument("--model", type=Path, help="单腿或双轮 MJCF，默认与离线辨识一致")
+    parser.add_argument("--sample-rate-hz", type=float, help="CSV 采样频率，默认与离线辨识一致")
+    parser.add_argument("--params", type=Path, help="辨识结果 NPZ，默认自动查找当前对象的结果")
+    parser.add_argument("--no-vis", action="store_true", help="无窗口回放并打印 RMSE")
     args = parser.parse_args(argv)
 
-    paths = sorted(path.resolve() for path in args.log_dir.glob("left_leg*.csv"))
-    if args.log is not None:
-        path = args.log.resolve()
-        if path not in paths:
-            paths.insert(0, path)
-    elif paths:
-        path = next((path for path in paths if path.name == "left_leg_swing.csv"), paths[0])
-    else:
-        parser.error(f"{args.log_dir} 没有 left_leg*.csv，请使用 --log 指定文件")
-
-    import genesis as gs
-
-    gs.init(backend=gs.gpu if args.gpu else gs.cpu, logging_level="warning", performance_mode=True)
     try:
-        replay = Replay(gs, show_viewer=not args.no_vis, model_path=args.model, initial_state=args.initial_state)
-        replay.open(path, args.start, args.end)
-        if args.no_vis:
-            replay.playing = True
-            while replay.playing:
-                replay.step()
-            result = replay.snapshot()
-            front_q, rear_q, front_dq, rear_dq = result.rmse
-            print(f"{path.name} [{result.segment.start:.3f}, {result.segment.times[-1]:.3f}] s, {result.index} steps")
-            print(f"Angle RMSE (front/rear) {front_q:.6f} / {rear_q:.6f} rad")
-            print(f"Speed RMSE (front/rear) {front_dq:.6f} / {rear_dq:.6f} rad/s")
+        paths = find_logs(args.log_dir, args.target) if args.log is None or not args.no_vis else []
+        if args.log is not None:
+            path = args.log.resolve()
+            if path not in paths:
+                paths.insert(0, path)
+        elif paths:
+            path = paths[0]
         else:
-            from .replay_panel import ReplayPanel
+            parser.error(f"{args.log_dir} 下没有 {args.target} 的参考值日志，请用 --log 指定 CSV")
+        replay = Replay(args.target, model_path=args.model,
+                        sample_rate_hz=args.sample_rate_hz, params_path=args.params)
+        result = replay.run(path, args.start, args.end)
+        print(f"[params] {replay.params_path or '辨识脚本配置的初始参数'}")
+        print(f"[replay] {path.name} [{result.start:.3f}, {result.end:.3f}] s，{len(result.measured_times)} 个比较点")
+        for name, value in zip(result.signals, result.rmse, strict=True):
+            unit = "rad" if name.endswith("_qpos") else "rad/s"
+            print(f"  {name} RMSE {value:.6g} {unit}")
+        if not args.no_vis:
+            from tools.sysid.replay_panel import show_replay
 
-            panel = ReplayPanel(replay, paths)
-            replay.scene.viewer.add_plugin(panel)
-            replay.run_viewer(panel)
+            show_replay(replay, paths, result)
     except KeyboardInterrupt:
-        pass
-    except (OSError, ValueError, RuntimeError, gs.GenesisException) as exc:
+        return
+    except (OSError, ValueError, RuntimeError, mujoco.FatalError) as exc:
         parser.exit(1, f"SysID replay: {exc}\n")
-    finally:
-        gs.destroy()
 
 
 if __name__ == "__main__":

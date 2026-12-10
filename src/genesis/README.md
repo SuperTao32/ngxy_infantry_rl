@@ -30,27 +30,16 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 `gas_spring_quadratic_stiffness` 分别对应常数项、一次项和二次项；
 `gas_spring_damping` 默认为 0，启用后在 `s ≥ 0` 时从 `F` 中减去阻尼系数乘以沿伸长方向的速度。
 域随机化支持上述四项，二次项倍率默认固定为 1。
-Genesis 训练/评估与 `tools/sysid/` 的左右腿辨识、悬空静置共用
+Genesis 训练、评估、悬挂调试与 `tools/sysid/` 的左右腿辨识共用
 `assets/robot/gas_spring.py` 中的标称参数。
+
+### 悬挂调试
+
+运行 `.venv/bin/python -m src.genesis.show`，基座固定在距地面 1 m 处，关节从 MJCF 的默认姿态开始。面板中的重置按钮恢复该姿态和初始电机目标。
 
 ### SysID 离线回放与调参
 
-在仓库根目录启动。默认打开 `logs/sysid/left_leg_swing.csv`，界面可切换目录中的其他左腿日志。
-
-```bash
-.venv/bin/python -m tools.sysid.replay
-```
-
-- 在 **SysID replay** 选择 CSV 和起止时间。时间以该文件首帧为 0，**Full log** 将起止时间填回整条日志。用 **Play / Pause** 暂停或继续，用 **Loop** 循环当前片段。
-- 在 **Model parameters** 修改左腿主动、从动、轮轴和气弹簧滑动关节的摩擦、阻尼与 armature。气弹簧可调预载、一次和二次刚度、阻尼、最大压缩行程及滑动关节零位的压缩量。**Apply & replay** 应用编辑值，并从指定片段首帧恢复闭链姿态和速度后重播。
-- **Apply live** 在当前时刻应用关节和气弹簧参数。应用新的零点偏移会从当前片段起点重新初始化，偏移的定义为 `q_model = q_csv + offset`。
-- Genesis 按 500 Hz 推进固定基座左腿，力矩按日志时间插值。曲线叠加实测与仿真角度和角速度，并显示记录的输入力矩及前后关节的 RMSE。参数调整在当前会话内保留，切换日志后可继续使用。
-
-可用 `--log 路径` 打开指定左腿 CSV，或在无图形界面的机器上回放片段并打印 RMSE。
-
-```bash
-.venv/bin/python -m tools.sysid.replay --no-vis --log logs/sysid/left_leg_swing.csv --start 2 --end 4
-```
+左腿、右腿和双轮都使用辨识时的 MuJoCo 模型回放。命令、CSV 格式和交互控件见 [SysID 回放说明](../../tools/sysid/SERIAL_README.md#回放闭环日志)。
 
 ### Terrain cross 越障
 

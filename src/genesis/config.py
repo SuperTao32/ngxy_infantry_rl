@@ -87,7 +87,7 @@ def get_env_cfg() -> dict:
         "num_wheels": 2,
         # "robot_mjcf": "assets/robot/wheelbipeV14_2/mjcf/wheelbipeV14_2.xml",
         # "robot_mjcf": "assets/robot/ngxy_infantry_v1/mjcf/model.xml",
-        "robot_mjcf": "assets/robot/ngxy_infantry_v1/mjcf/model_no_gas_spring.xml",
+        "robot_mjcf": "assets/robot/ngxy_infantry_v1/mjcf/model_no_gimbal.xml",
         "default_joint_pos": {
             "left_front1_joint": 0.0,
             "right_front1_joint": 0.0,

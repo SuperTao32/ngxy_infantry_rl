@@ -40,7 +40,7 @@
         <inertial pos="0.027626 -0.011351 -0.003419" mass="0.075"
           fullinertia="2.0737e-05 0.000124605 0.000108563 -5.685e-06 1.1038e-05 7.04e-07" />
         <joint name="left_front1_joint" pos="0 0 0" axis="0 1 0" damping="0" armature="0.035"
-          frictionloss="1.5" limited="false" />
+          frictionloss="0.972925253" limited="false" />
         <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
           rgba="0.866667 0.909804 1 1" mesh="left_front1_link" quat="0.5 -0.5 -0.5 -0.5" />
         <geom size="0.0274619 0.0670773 0.016525" pos="0.0396963 -0.014475 -2.08747e-05" type="box"
@@ -83,8 +83,8 @@
       <body name="left_rear1_link" pos="0 0.1743 0.13622">
         <inertial pos="-0.100338 -0.000575 0.002858" mass="0.366"
           fullinertia="0.000154466 0.002076403 0.001940068 -1.6468e-05 5.3229e-05 -3.171e-06" />
-        <joint name="left_rear1_joint" pos="0 0 0" axis="0 1 0" range="-3.14 3.14" damping="0"
-          armature="0.035" frictionloss="0" limited="true" />
+        <joint name="left_rear1_joint" pos="0 0 0" axis="0 1 0" range="-3.14 3.14" damping="0.0323859608"
+          armature="0.035" frictionloss="0.832181162" limited="true" />
         <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
           rgba="0.866667 0.909804 1 1" mesh="left_rear1_link" quat="0.5 -0.5 -0.5 -0.5" />
         <geom size="0.0393111 0.135327 0.0135" pos="-0.100123 0.0061965 -0.00436349" type="box"
@@ -105,8 +105,8 @@
           <body name="left_wheel_link" pos="0.20565 0.0368 -0.14942">
             <inertial pos="0.00013 -0.020512 -0.000104" mass="0.588"
               fullinertia="0.000468488 0.000752144 0.000468117 1.019e-06 -7.19e-07 -8.05e-07" />
-            <joint name="left_wheel_joint" pos="0 0 0" axis="0 1 0" damping="0" armature="0.001"
-              frictionloss="0.023" />
+            <joint name="left_wheel_joint" pos="0 0 0" axis="0 1 0" damping="0.00244453088" armature="0.00512829488"
+              frictionloss="0.148642939" />
             <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
               rgba="0.792157 0.819608 0.933333 1" mesh="left_wheel_link" quat="0.5 -0.5 -0.5 -0.5" />
             <geom size="0.065 0.0125" pos="0 -0.0147 0" type="cylinder" rgba="0.9 0.2 0.2 1"
@@ -143,8 +143,8 @@
       <body name="right_front1_link" pos="0 -0.1935 0.13622">
         <inertial pos="0.027626 0.011351 -0.003419" mass="0.075"
           fullinertia="2.0737e-05 0.000124605 0.000108563 5.685e-06 1.1038e-05 -7.04e-07" />
-        <joint name="right_front1_joint" pos="0 0 0" axis="0 1 0" damping="0" armature="0.035"
-          frictionloss="1.5" limited="false" />
+        <joint name="right_front1_joint" pos="0 0 0" axis="0 1 0" damping="0.0617625188" armature="0.035"
+          frictionloss="1.37232827" limited="false" />
         <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
           rgba="0.866667 0.909804 1 1" mesh="right_front1_link" quat="0.5 -0.5 -0.5 -0.5" />
         <geom size="0.0274619 0.0670773 0.01325" pos="0.0396963 0.01775 -2.08747e-05" type="box"
@@ -187,8 +187,8 @@
       <body name="right_rear1_link" pos="0 -0.1743 0.13622">
         <inertial pos="-0.100338 0.000575 0.002858" mass="0.366"
           fullinertia="0.000154466 0.002076403 0.001940068 1.6468e-05 5.3229e-05 3.171e-06" />
-        <joint name="right_rear1_joint" pos="0 0 0" axis="0 1 0" range="-3.14 3.14" damping="0"
-          armature="0.035" frictionloss="0" limited="true" />
+        <joint name="right_rear1_joint" pos="0 0 0" axis="0 1 0" range="-3.14 3.14" damping="0 "
+          armature="0.035" frictionloss="1.59004387" limited="true" />
         <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
           rgba="0.866667 0.909804 1 1" mesh="right_rear1_link" quat="0.5 -0.5 -0.5 -0.5" />
         <geom size="0.0392212 0.130858 0.015" pos="-0.0997242 -0.0046965 -0.00417198" type="box"
@@ -209,8 +209,8 @@
           <body name="right_wheel_link" pos="0.20565 -0.0368 -0.14942">
             <inertial pos="0.00013 0.020512 -0.000104" mass="0.588"
               fullinertia="0.000468488 0.000752144 0.000468117 -1.019e-06 -7.19e-07 8.05e-07" />
-            <joint name="right_wheel_joint" pos="0 0 0" axis="0 1 0" damping="0" armature="0.001"
-              frictionloss="0.023" />
+            <joint name="right_wheel_joint" pos="0 0 0" axis="0 1 0" damping="0.00245547347" armature="0.00532027017"
+              frictionloss="0.139553952" />
             <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
               rgba="0.792157 0.819608 0.933333 1" mesh="right_wheel_link" quat="0.5 -0.5 -0.5 -0.5" />
             <geom size="0.065 0.0125" pos="0 0.0147 0" type="cylinder" rgba="0.9 0.2 0.2 1"

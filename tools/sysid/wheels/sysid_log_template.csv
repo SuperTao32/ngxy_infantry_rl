@@ -1,1 +1,1 @@
-time,torque_left,torque_right,q_left,q_right,dq_left,dq_right
+time,ref_dq_left,ref_dq_right,q_left,q_right,dq_left,dq_right

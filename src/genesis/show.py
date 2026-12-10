@@ -12,15 +12,15 @@ GAS_SPRING_PRELOAD_OVERRIDE_N: float | None = None  # 启动时的双侧预载�
 ANGLE, SPEED, TORQUE = range(3)
 
 
-def suspended_mjcf(path, base_pos):
-    """在内存中移除自由基座，保留 MJCF 的闭链和网格。"""
+def suspended_mjcf(path):
+    """将 MJCF 基座固定在 z=1 m，保留模型的默认关节姿态。"""
     tree = ET.parse(path)
     base = tree.find("./worldbody/body[@name='base_link']")
     freejoint = base.find("freejoint")
     if freejoint is None:
         freejoint = base.find("joint[@type='free']")
     base.remove(freejoint)
-    base.set("pos", " ".join(map(str, base_pos)))
+    base.set("pos", "0 0 1")
     compiler = tree.find("compiler")
     for attr in ("assetdir", "meshdir", "texturedir"):
         directory = compiler.get(attr, compiler.get("assetdir", ""))
@@ -29,9 +29,8 @@ def suspended_mjcf(path, base_pos):
 
 
 class SuspendedRobot:
-    def __init__(self, scene, robot, cfg, initial_state):
+    def __init__(self, scene, robot, cfg):
         import genesis as gs
-        import numpy as np
 
         self.scene = scene
         self.robot = robot
@@ -41,24 +40,11 @@ class SuspendedRobot:
         self.passive = [(j.name, j.type == gs.JOINT_TYPE.PRISMATIC) for j in joints if j.name not in self.active_names]
         spring_names = [name for name in cfg["spring_names"] if name in self.dofs]
         self.springs = [self.dofs[name] for name in spring_names]
-        extension_signs = gas_spring_extension_signs(robot, spring_names)
         self.spring_cfg = {
             name: cfg[f"gas_spring_{name}"]
             for name in ("preload_force", "stiffness", "quadratic_stiffness", "damping", "max_compression")
         }
-
-        with np.load(initial_state, allow_pickle=False) as saved:
-            names, positions = saved["joint_names"], saved["qpos"]
-            if names.ndim != 1 or positions.shape != names.shape or not np.isfinite(positions).all():
-                raise ValueError(f"Invalid suspended joint positions in {initial_state}")
-            q_by_name = dict(zip(names, positions, strict=True))
-        q = robot.get_dofs_position()
-        self.spring_cfg["extension_sign"] = q.new_tensor(extension_signs)
-        spring_signs = dict(zip(spring_names, extension_signs, strict=True))
-        for name, index in self.dofs.items():
-            q[index] = spring_signs.get(name, 1.0) * float(q_by_name[name])
-        robot.set_dofs_position(q, zero_velocity=True)
-        scene.reset(scene.get_state())
+        self.spring_cfg["extension_sign"] = robot.get_dofs_position().new_tensor(gas_spring_extension_signs(robot, spring_names))
 
         self.active_dofs = [self.dofs[name] for name in self.active_names]
         lo, hi = robot.get_dofs_limit(self.active_dofs)
@@ -202,8 +188,6 @@ def _cell(imgui, text):
 
 
 def build_scene(gs, cfg, *, show_viewer):
-    from tools.sysid.settle_suspended_robot import CFG
-
     model_path = Path(__file__).resolve().parents[2] / cfg["robot_mjcf"]
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(dt=cfg["control_dt"], substeps=20),
@@ -216,12 +200,9 @@ def build_scene(gs, cfg, *, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    robot = scene.add_entity(gs.morphs.MJCF(file=suspended_mjcf(model_path, CFG.base_pos)))
+    robot = scene.add_entity(gs.morphs.MJCF(file=suspended_mjcf(model_path)))
     scene.build()
-    initial_state = CFG.out
-    if model_path.parent.parent.name == "ngxy_infantry_v1":
-        initial_state = initial_state.with_name("suspended_initial_state_v1.npz")
-    return SuspendedRobot(scene, robot, cfg, initial_state)
+    return SuspendedRobot(scene, robot, cfg)
 
 
 def main(argv=None):

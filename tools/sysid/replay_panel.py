@@ -1,171 +1,226 @@
-"""Genesis 视窗内的 SysID 回放控件和曲线。"""
+"""在同一个窗口显示 MuJoCo 回放画面、实测曲线和回放控件。"""
 
-from dataclasses import replace
-from functools import partial
-import math
+import time
 
-from genesis.ext.pyrender.overlay.plugin import ImGuiOverlayPlugin
-from imgui_bundle import implot
+from imgui_bundle import hello_imgui, imgui, immapp, implot
+import mujoco
 import numpy as np
 
+STATE = mujoco.mjtState.mjSTATE_FULLPHYSICS
 
-class ReplayPanel(ImGuiOverlayPlugin):
-    def __init__(self, replay, paths):
-        super().__init__()
+
+class ReplayPanel:
+    def __init__(self, replay, paths, result):
         self.replay = replay
         self.paths = paths
-        self.snapshot = replay.snapshot()
-        self.path = self.snapshot.path
-        self.start = self.snapshot.segment.start
-        self.end = self.snapshot.segment.end
-        self.draft = replay.defaults
+        self.model = replay.model
+        self.data = mujoco.MjData(self.model)
+        self.scene = mujoco.MjvScene(self.model, maxgeom=max(1000, self.model.ngeom))
+        self.camera = mujoco.MjvCamera()
+        self.options = mujoco.MjvOption()
+        self.context = None
+        self.playing = False
         self.loop = False
         self.speed = 1.0
-        self.plot_context = None
+        self.values = result.params.copy()
+        self.set_result(result)
+        self.update_pose()
+        self.frame_camera()
 
-    def _render_control_panel(self):
-        imgui = self._imgui
-        if self.plot_context is None:
-            self.plot_context = implot.create_context()
-        implot.set_current_context(self.plot_context)
-        result = self.snapshot
-        if result.path != self.path:
-            self.path = result.path
-            self.start, self.end = result.segment.start, result.segment.end
-        self.draw_parameters(imgui)
-        self.draw_replay(imgui, result)
+    def set_result(self, result):
+        self.result = result
+        self.start, self.end = result.start, result.end
+        self.cursor = result.start
+        self.frame = -1
+        self.last_tick = time.monotonic()
+        self.error = ""
+        self.rmse = result.rmse
+        self.measured = np.ascontiguousarray(result.measured.T)
+        self.simulated = np.ascontiguousarray(result.simulated.T)
+        first = max(0, np.searchsorted(result.reference_times, result.start) - 1)
+        last = np.searchsorted(result.reference_times, result.end, side="right") + 1
+        self.reference_times = result.reference_times[first:last]
+        self.references = np.ascontiguousarray(result.references[first:last].T)
 
-    def on_close(self):
-        if self.plot_context is not None:
-            implot.destroy_context(self.plot_context)
-            self.plot_context = None
-        super().on_close()
+    def load(self, path, start=0.0, end=None):
+        try:
+            result = self.replay.run(path, start, end, self.values)
+        except (OSError, ValueError, RuntimeError, mujoco.FatalError) as exc:
+            self.playing = False
+            self.error = str(exc)
+            return
+        self.set_result(result)
+        self.playing = True
 
-    def draw_parameters(self, imgui):
-        view = imgui.get_main_viewport().work_size
-        imgui.set_next_window_pos((12, 12), imgui.Cond_.first_use_ever)
-        imgui.set_next_window_size((395, min(750, view.y - 24)), imgui.Cond_.first_use_ever)
-        visible, _ = imgui.begin("Model parameters")
-        if visible:
-            imgui.separator_text("Joint dynamics")
-            joints = []
-            if imgui.begin_table("joints", 4, imgui.TableFlags_.row_bg | imgui.TableFlags_.sizing_stretch_same):
-                for heading in ("Joint", "Friction", "Damping", "Armature"):
-                    imgui.table_setup_column(heading)
-                imgui.table_headers_row()
-                for name, values in zip(self.replay.joint_names, self.draft.joints, strict=True):
-                    imgui.table_next_row()
-                    imgui.table_next_column()
-                    imgui.text_unformatted(name.removeprefix("left_").removesuffix("_joint"))
-                    edited = []
-                    for column, value in enumerate(values):
-                        imgui.table_next_column()
-                        imgui.set_next_item_width(-1)
-                        edited.append(imgui.input_double(f"##{name}_{column}", value, format="%.5g")[1])
-                    joints.append(tuple(edited))
-                imgui.end_table()
-                self.draft = replace(self.draft, joints=tuple(joints))
+    def tick(self):
+        now = time.monotonic()
+        elapsed = now - self.last_tick
+        self.last_tick = now
+        if not self.playing:
+            return
+        if not np.isfinite(self.speed) or self.speed <= 0:
+            self.error = "Playback speed must be positive and finite."
+            self.playing = False
+            return
+        self.cursor += elapsed * self.speed
+        if self.cursor >= self.result.end:
+            if self.loop:
+                duration = self.result.end - self.result.start
+                self.cursor = self.result.start + (self.cursor - self.result.start) % duration
+            else:
+                self.cursor = self.result.end
+                self.playing = False
 
-            if self.replay.spring_dofs:
-                imgui.separator_text("Gas spring")
-                spring_labels = (
-                    "Preload (N)", "Stiffness (N/m)", "Quadratic (N/m^2)", "Damping (N s/m)", "Max stroke (m)", "Stroke at q=0 (m)",
-                )
-                spring = tuple(self.number(imgui, label, value) for label, value in zip(spring_labels, self.draft.spring, strict=True))
-                self.draft = replace(self.draft, spring=spring)
-            imgui.separator_text("Encoder offsets")
-            front = self.number(imgui, "Front (rad)", self.draft.offsets[0])
-            rear = self.number(imgui, "Rear (rad)", self.draft.offsets[1])
-            self.draft = replace(self.draft, offsets=(front, rear))
-            if imgui.button("Apply live"):
-                self.replay.commands.put(partial(self.replay.apply, self.draft))
-            imgui.same_line()
-            if imgui.button("Restore defaults"):
-                self.draft = self.replay.defaults
+    def update_pose(self):
+        index = np.searchsorted(self.result.times, self.cursor + 1e-9, side="right") - 1
+        if index != self.frame:
+            mujoco.mj_setState(self.model, self.data, self.result.states[index], STATE)
+            mujoco.mj_fwdPosition(self.model, self.data)
+            self.frame = index
+
+    def frame_camera(self):
+        mujoco.mjv_defaultFreeCamera(self.model, self.camera)
+        self.camera.azimuth = 45
+        self.camera.elevation = -20
+        # 悬空模型的默认统计范围可能偏离可见连杆，按首帧的几何体居中。
+        robot_geoms = self.model.geom_bodyid != 0
+        if robot_geoms.any():
+            centers = self.data.geom_xpos[robot_geoms]
+            radii = self.model.geom_rbound[robot_geoms, None]
+            lower = (centers - radii).min(axis=0)
+            upper = (centers + radii).max(axis=0)
+            self.camera.lookat[:] = (lower + upper) / 2
+            self.camera.distance = max(1.8 * (upper - lower).max(), self.model.vis.map.znear * self.model.stat.extent * 2)
+
+    def init_render(self):
+        self.context = mujoco.MjrContext(self.model, mujoco.mjtFontScale.mjFONTSCALE_100)
+        mujoco.mjr_setBuffer(mujoco.mjtFramebuffer.mjFB_WINDOW, self.context)
+
+    @staticmethod
+    def scene_width(view):
+        return view.size.x - min(650, view.size.x * 0.55)
+
+    def render(self):
+        view = imgui.get_main_viewport()
+        scale = imgui.get_io().display_framebuffer_scale
+        width = int(self.scene_width(view) * scale.x)
+        height = int(view.size.y * scale.y)
+        if width <= 0 or height <= 0:
+            return
+        self.update_pose()
+        mujoco.mjv_updateScene(self.model, self.data, self.options, None, self.camera, mujoco.mjtCatBit.mjCAT_ALL, self.scene)
+        mujoco.mjr_render(mujoco.MjrRect(0, 0, width, height), self.scene, self.context)
+
+    def move_camera(self, view, width):
+        io = imgui.get_io()
+        if io.want_capture_mouse or not imgui.is_mouse_hovering_rect(view.pos, (view.pos.x + width, view.pos.y + view.size.y)):
+            return
+        height = max(1, view.size.y)
+        mouse = mujoco.mjtMouse
+        if imgui.is_mouse_dragging(imgui.MouseButton_.left):
+            mujoco.mjv_moveCamera(self.model, mouse.mjMOUSE_ROTATE_V, io.mouse_delta.x / height, io.mouse_delta.y / height,
+                                 self.scene, self.camera)
+        if imgui.is_mouse_dragging(imgui.MouseButton_.right):
+            mujoco.mjv_moveCamera(self.model, mouse.mjMOUSE_MOVE_V, io.mouse_delta.x / height, io.mouse_delta.y / height,
+                                 self.scene, self.camera)
+        if io.mouse_wheel:
+            mujoco.mjv_moveCamera(self.model, mouse.mjMOUSE_ZOOM, 0, -0.05 * io.mouse_wheel, self.scene, self.camera)
+
+    def draw(self):
+        view = imgui.get_main_viewport()
+        width = self.scene_width(view)
+        self.tick()
+        self.move_camera(view, width)
+        imgui.set_next_window_pos((view.pos.x + width, view.pos.y))
+        imgui.set_next_window_size((view.size.x - width, view.size.y))
+        flags = imgui.WindowFlags_.no_move | imgui.WindowFlags_.no_resize | imgui.WindowFlags_.no_collapse
+        imgui.begin("SysID replay", flags=flags)
+        self.draw_controls()
+        self.draw_plots()
         imgui.end()
 
     @staticmethod
-    def number(imgui, label, value, *, width=120, fmt="%.6g"):
+    def number(label, value, width=110):
         imgui.set_next_item_width(width)
-        return imgui.input_double(label, value, format=fmt)[1]
+        return imgui.input_double(label, value, format="%.9g")[1]
 
-    def draw_replay(self, imgui, result):
-        view = imgui.get_main_viewport().work_size
-        width = min(720, view.x * 0.52)
-        imgui.set_next_window_pos((view.x - width - 12, 12), imgui.Cond_.first_use_ever)
-        imgui.set_next_window_size((width, min(780, view.y - 24)), imgui.Cond_.first_use_ever)
-        visible, _ = imgui.begin("SysID replay")
-        if visible:
-            self.draw_transport(imgui, result)
-            if imgui.begin_table("traces", 2, imgui.TableFlags_.sizing_stretch_same):
-                for row, signal in enumerate(("Position (rad)", "Velocity (rad/s)", "Torque input (Nm)")):
-                    imgui.table_next_row()
-                    for col, channel in enumerate(("Front", "Rear")):
-                        imgui.table_next_column()
-                        self.draw_trace(result, row, col, f"{channel} {signal}")
-                imgui.end_table()
-        imgui.end()
-
-    def draw_transport(self, imgui, result):
+    def draw_controls(self):
         imgui.set_next_item_width(-1)
-        if imgui.begin_combo("##log", result.path.name):
+        if imgui.begin_combo("##log", self.result.path.name):
             for path in self.paths:
-                if imgui.selectable(f"{path.name}##{path}", path == result.path)[0] and path != result.path:
-                    self.replay.commands.put(partial(self.replay.open, path))
+                selected = path == self.result.path
+                if imgui.selectable(f"{path.name}##{path}", selected)[0] and not selected:
+                    self.load(path)
             imgui.end_combo()
-        self.start = self.number(imgui, "Start (s)", self.start, width=90, fmt="%.3f")
+        self.start = self.number("Start (s)", self.start)
         imgui.same_line()
-        self.end = self.number(imgui, "End (s)", self.end, width=90, fmt="%.3f")
+        self.end = self.number("End (s)", self.end)
+        if imgui.button("Pause" if self.playing else "Play"):
+            self.error = ""
+            self.playing = not self.playing
+            if self.playing and self.cursor >= self.result.end:
+                self.cursor = self.result.start
+        imgui.same_line()
+        _, self.loop = imgui.checkbox("Loop", self.loop)
+        imgui.same_line()
+        self.speed = self.number("Speed (x)", self.speed, width=66)
+        if imgui.button("Apply & replay"):
+            self.load(self.result.path, self.start, self.end)
         imgui.same_line()
         if imgui.button("Full log"):
-            self.start, self.end = 0.0, result.duration
-        if imgui.button("Apply & replay"):
-            self.replay.commands.put(partial(self.replay.replay, self.start, self.end, self.draft))
-        imgui.same_line()
-        if imgui.button("Pause" if result.playing else "Play"):
-            self.replay.commands.put(self.replay.toggle_playing)
-        imgui.same_line()
-        changed, self.loop = imgui.checkbox("Loop", self.loop)
-        if changed:
-            self.replay.commands.put(partial(setattr, self.replay, "loop", self.loop))
-        imgui.same_line()
-        imgui.set_next_item_width(72)
-        if imgui.begin_combo("##speed", f"{self.speed:g}x"):
-            for speed in (0.25, 0.5, 1.0, 2.0, 4.0):
-                if imgui.selectable(f"{speed:g}x", speed == self.speed)[0]:
-                    self.speed = speed
-                    self.replay.commands.put(partial(setattr, self.replay, "speed", speed))
-            imgui.end_combo()
+            self.load(self.result.path)
+        if imgui.collapsing_header("Model parameters"):
+            for i, name in enumerate(self.replay.params.keys()):
+                self.values[i] = self.number(name, self.values[i])
+        imgui.text_unformatted(f"{self.cursor:.3f} / {self.result.end:.3f} s")
+        if self.error:
+            imgui.text_wrapped(self.error)
+        imgui.text_disabled("Drag to orbit, right-drag to pan, scroll to zoom")
 
-        imgui.text_unformatted(f"{result.segment.times[result.index]:.3f} / {result.segment.times[-1]:.3f} s")
-        imgui.same_line()
-        imgui.text_wrapped(result.message or ("Playing" if result.playing else "Paused"))
-        qf, qr, vf, vr = result.rmse
-        imgui.text_unformatted(f"RMSE  q {qf:.3f} / {qr:.3f} rad    dq {vf:.2f} / {vr:.2f} rad/s")
+    def draw_plots(self):
+        rows = len(self.result.signals) // 2
+        height = max(165, (imgui.get_content_region_avail().y - 8 * rows) / rows)
+        cursor = np.array([self.cursor])
+        if imgui.begin_table("traces", 2, imgui.TableFlags_.sizing_stretch_same):
+            for i, (name, rmse) in enumerate(zip(self.result.signals, self.rmse, strict=True)):
+                imgui.table_next_column()
+                unit = "rad" if name.endswith("_qpos") else "rad/s"
+                title = f"{name.replace('_joint_', ' ')}  |  RMSE {rmse:.3g}"
+                if implot.begin_plot(title, (-1, height)):
+                    implot.setup_axes("Time (s)", unit, implot.AxisFlags_.lock, implot.AxisFlags_.auto_fit)
+                    implot.setup_axis_limits(implot.ImAxis_.x1, self.result.start, self.result.end, implot.Cond_.always)
+                    implot.plot_line("Measured", self.result.measured_times, self.measured[i])
+                    implot.plot_line("MuJoCo", self.result.measured_times, self.simulated[i])
+                    if i < len(self.references):
+                        implot.plot_line("Reference", self.reference_times, self.references[i])
+                    implot.plot_inf_lines("##cursor", cursor)
+                    implot.end_plot()
+            imgui.end_table()
 
-    @staticmethod
-    def draw_trace(result, row, channel, label):
-        segment = result.segment
-        times = segment.times
-        if not implot.begin_plot(label, (-1, 180)):
-            return
-        implot.setup_axes("Log time (s)", "", implot.AxisFlags_.lock, implot.AxisFlags_.auto_fit)
-        implot.setup_axis_limits(implot.ImAxis_.x1, segment.start, segment.end, implot.Cond_.always)
-        implot.setup_legend(implot.Location_.north_east)
-        stride = max(1, math.ceil(len(segment.recorded_times) / 2500))
-        sampled = slice(None, None, stride)
 
-        def line(name, x, y, color):
-            style = implot.Spec()
-            style.line_color = color
-            style.line_weight = 1.5
-            implot.plot_line(name, np.ascontiguousarray(x), y.copy(), style)
-
-        column = row * 2 + channel
-        line("Measured", segment.recorded_times[sampled], segment.recorded[sampled, column], (0.67, 0.77, 0.88, 1))
-        if row < 2:
-            count = result.index + 1
-            history = np.r_[np.arange(0, count - 1, max(1, math.ceil(count / 2500))), count - 1]
-            line("Genesis", times[history], result.history[history, column], (0.28, 0.81, 0.68, 1))
-        implot.plot_inf_lines("##cursor", times[result.index:result.index + 1])
-        implot.end_plot()
+def show_replay(replay, paths, result):
+    panel = ReplayPanel(replay, paths, result)
+    runner = hello_imgui.RunnerParams()
+    runner.ini_disable = True
+    runner.app_window_params.window_title = "SysID replay"
+    runner.app_window_params.window_geometry.size = (1440, 900)
+    runner.imgui_window_params.default_imgui_window_type = hello_imgui.DefaultImGuiWindowType.no_default_window
+    runner.renderer_backend_type = hello_imgui.RendererBackendType.open_gl3
+    # MuJoCo 的原生渲染器需要兼容模式，在同一个 OpenGL 上下文中绘制画面和控件。
+    runner.renderer_backend_options.open_gl_options = hello_imgui.OpenGlOptions(
+        glsl_version="120", major_version=2, minor_version=1, use_core_profile=False, use_forward_compat=False,
+    )
+    runner.fps_idling.fps_idle = 30
+    runner.fps_idling.fps_max = 60
+    runner.callbacks.post_init = panel.init_render
+    runner.callbacks.custom_background = panel.render
+    runner.callbacks.show_gui = panel.draw
+    runner.callbacks.before_exit = lambda: panel.context.free()
+    addons = immapp.AddOnsParams()
+    addons.with_implot = True
+    try:
+        immapp.run(runner, addons)
+    except RuntimeError as exc:
+        if panel.context is None:
+            raise RuntimeError("无法打开仿真窗口，请检查桌面显示和 OpenGL 环境。无窗口回放可使用 --no-vis") from exc
+        raise
