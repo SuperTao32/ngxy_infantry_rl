@@ -251,7 +251,7 @@ def save_run_artifacts(
 ) -> None:
     """同时保存可精确恢复的 pickle、便于查看的 JSON 和运行元数据。"""
     run_dir = Path(run_dir)
-    # schema_version 用于以后升级配置结构时继续兼容历史训练结果。
+    # schema_version 记录保存的配置结构版本。
     payload = {"schema_version": 2, **dict(configs)}
 
     with (run_dir / CONFIG_FILENAME).open("wb") as file:
@@ -265,46 +265,18 @@ def save_run_artifacts(
 
 
 def load_run_configs(run_dir: str | Path) -> dict[str, Any]:
-    """加载当前字典格式，同时兼容历史的五项或六项列表格式。"""
+    """加载使用物理量观测的策略配置。"""
     config_path = Path(run_dir) / CONFIG_FILENAME
     with config_path.open("rb") as file:
         payload = pickle.load(file)
 
-    if isinstance(payload, dict):
-        payload.setdefault("curriculum_cfg", {"enabled": False, "stages": []})
-        env_cfg = payload.get("env_cfg", {})
-        model_path = Path(env_cfg.get("robot_mjcf") or "")
-        # 兼容移动前已保存的无气弹簧版训练配置。
-        if model_path.parts[-5:] == ("assets", "robot", "ngxy_infantry_v1_no_gas_spring", "mjcf", "model.xml"):
-            env_cfg["robot_mjcf"] = str(model_path.parents[2] / "ngxy_infantry_v1/mjcf/model_no_gas_spring.xml")
-        return payload
+    if not isinstance(payload, dict):
+        raise ValueError(f"Unsupported config format in: {config_path}")
+    if "obs_scales" in payload.get("obs_cfg", {}):
+        raise ValueError(f"Policy config uses fixed observation scales: {config_path}. Select a checkpoint trained on raw observations.")
 
-    # 最早的日志没有 curriculum_cfg，读取时补成默认关闭状态。
-    if isinstance(payload, (list, tuple)) and len(payload) == 5:
-        env_cfg, obs_cfg, reward_cfg, command_cfg, train_cfg = payload
-        return {
-            "schema_version": 1,
-            "env_cfg": env_cfg,
-            "obs_cfg": obs_cfg,
-            "reward_cfg": reward_cfg,
-            "command_cfg": command_cfg,
-            "curriculum_cfg": {"enabled": False, "stages": []},
-            "train_cfg": train_cfg,
-        }
-
-    if isinstance(payload, (list, tuple)) and len(payload) == 6:
-        env_cfg, obs_cfg, reward_cfg, command_cfg, curriculum_cfg, train_cfg = payload
-        return {
-            "schema_version": 2,
-            "env_cfg": env_cfg,
-            "obs_cfg": obs_cfg,
-            "reward_cfg": reward_cfg,
-            "command_cfg": command_cfg,
-            "curriculum_cfg": curriculum_cfg,
-            "train_cfg": train_cfg,
-        }
-
-    raise ValueError(f"Unsupported config format in: {config_path}")
+    payload.setdefault("curriculum_cfg", {"enabled": False, "stages": []})
+    return payload
 
 
 def _collect_metadata(run_dir: Path, arguments: Mapping[str, Any]) -> dict[str, Any]:

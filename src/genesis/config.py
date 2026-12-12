@@ -175,7 +175,7 @@ def get_env_cfg() -> dict:
 
 
 def get_obs_cfg() -> dict:
-    """传感器和观测缩放，actor 使用可在真机获取的观测。"""
+    """传感器和观测预处理，actor 使用可在真机获取的观测。"""
     return {
         # IMU。
         "imu": {
@@ -183,7 +183,7 @@ def get_obs_cfg() -> dict:
             "pos_offset": [0.0, 0.0, 0.0],
         },
         # actor 包含 6D actions、5D 命令（运动目标与两维 jump 模式）及 4D 跳跃阶段编码。
-        # 固定保留 ToF 通道，课程开启前输入全零；共 (36 + 4 * history_frames)D。
+        # 配置 ToF 输入后固定保留测距通道，课程开启前输入全零。
         "tof": default_tof_cfg(
             enabled=False,
             include_in_observation=False,
@@ -196,21 +196,7 @@ def get_obs_cfg() -> dict:
             downward_reference_distance_m=0.25,
         ),
         # 机身底部/前侧/后侧接触及对应法向力固定加入 critic，共 6D。
-        "base_contact_force_clip": 5.0,  # 对缩放后的分区法向力限幅。
-        # 共享观测缩放。
-        "obs_scales": {
-            "lin_vel": 1.0 / 3.5,
-            "lin_acc": 1.0 / 9.81,
-            "ang_vel": 1.0 / 5.0,
-            "joint_pos": 1.0,
-            "joint_vel": 0.05,
-            "wheel_vel": 1.0 / 50.0,
-            "base_height": 1.0 / 0.35,
-            "leg_length": 1.0 / 0.35,
-            "normal_force": 1.0 / 100.0,  # 每轮法向合力
-            "base_normal_force": 1.0 / 100.0,  # 每个机身分区的法向力大小之和。
-            "tangential_force": 1.0 / 100.0,  # 每轮切向合力
-        },
+        "base_contact_force_clip_n": 500.0,  # 每个分区的法向合力上限，单位 N。
     }
 
 
@@ -375,7 +361,7 @@ def get_curriculum_cfg() -> dict:
                         "tracking_sigma": 0.02,
                     },
                     "reset_ranges": {
-                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, 0.39]],
+                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, 0.50]],
                         "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_lin_vel_range": [[-0.5, 0.5], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [-1.0, 1.0]],
@@ -440,6 +426,26 @@ def get_curriculum_cfg() -> dict:
                     },
                     "wheel_slip": {
                         "strength": 1.0,
+                    },
+                },
+            },
+            {
+                "name": "stable",
+                "start_iteration": 10000,
+                "targets": {
+                    "domain_rand": {
+                        "strength": 1.0,
+                    },
+                    "sensor_noise": {
+                        "strength": 1.0,
+                    },
+                    "wheel_slip": {
+                        "strength": 1.0,
+                    },
+                    "reward_scales": {
+                        "standing_drift": -20.0,
+                        "wheel_action_rate": -5.0,
+                        "leg_action_rate": -1.0,
                     },
                 },
             },

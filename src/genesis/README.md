@@ -357,17 +357,25 @@ eval 的可视化窗口支持方向键控制速度/转向、PgUp/PgDn 调整高�
 两者均清空策略记忆，且不会修改后续自动复位的课程概率。未配置姿态池时 `R` 输出提示。
 完成起身后自动回到 locomotion；特殊地形两种复位都使用其默认姿态和出生配置。`Enter` 重新聚焦机器人。
 
-新配置标记为 `wheel_leg_infantry_v2`，checkpoint 的环境状态保存在
-`infos.infantry_env`。旧配置的任务调度不在新入口恢复；可用 `--load-weight`
-将结构兼容的 actor/critic 权重载入新训练。
+当前框架标记为 `ngxy_infantry_v1`，checkpoint 的环境状态保存在 `infos.infantry_env`。
+评估、续训和 ONNX 导出读取 checkpoint 同目录的 `cfgs.pkl`。`--load-weight` 可用新策略的
+actor/critic 权重及归一化统计启动新训练，优化器和课程从头开始。
+由 `cfgs.pkl` 识别的旧固定缩放策略会在加载前报错。
+
+部署时按 `WheelLegInfantryEnv._update_observations` 的顺序构建 actor 输入。IMU、关节、车轮、腿长和
+速度/偏航/高度指令使用原单位，归一化由 checkpoint 中的 `obs_normalization` 完成。导出的 ONNX
+包含这组统计。GRU 部署时每步将 `h_out` 传给下一步的 `h_in`，首次推理及回合重置时清零。
+
+```bash
+python tools/export_onnx.py --exp-name wheel_leg_infantry
+```
 
 `--resume-config saved` 恢复 checkpoint 的奖励权重，再应用对应课程；
 `--resume-config current` 使用当前配置和课程的权重，不被 checkpoint 中的旧权重覆盖。
-当前 ToF 在场景启动时创建，actor/critic 从启动起固定保留测距通道，课程开启前输入全零。
-在需要启用的课程阶段 `targets` 中配置 `"tof": {"enabled": True}`；后续阶段继承此设置，
-也可设回 False 重新屏蔽。没有启用课程或没有显式开启时，ToF 输入保持零。
-测距和历史按 `update_hz` 持续更新，开启后立即提供当前历史，不改变观测维度或重置回合。
-默认 4 个传感器、1 帧历史，actor 为 40 维；旧 36 维模型需要适配输入维度后才能加载。
+默认关闭 ToF，actor 为 36 维，critic 为 60 维。配置 `tof.enabled` 和 `tof.include_in_observation`
+后，actor/critic 从启动起固定保留测距通道。4 个传感器、1 帧历史时各增加 4 维。
+测距和历史按 `update_hz` 持续更新，距离按各传感器的参考距离处理。课程阶段的
+`targets.tof.enabled` 控制提供当前历史或全零，切换时保持观测维度和回合状态。
 
 每轮 PPO 输出 recovery 的尝试/完成次数和成功率，以及按模式划分的 jump 成功率、
 失败率和失效率。成功率分母只包含本轮结束的尝试，仍在执行的尝试不计失败。

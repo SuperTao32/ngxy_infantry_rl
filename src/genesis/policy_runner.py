@@ -128,7 +128,7 @@ class PolicyRunner(load_runner_class()):
             if load_cfg is None or load_cfg.get("iteration", True):
                 state = infos.get("infantry_env")
                 if state is None:
-                    raise ValueError("Checkpoint has no v2 environment state; use --load-weight to start a new run")
+                    raise ValueError("Checkpoint is missing infos.infantry_env. Use --load-weight with compatible weights to start a new run.")
                 self._terrain_cross_state = deepcopy(state.get("terrain_cross", {})) if restore_reward_scales else {}
                 self.env.load_training_state_dict(state, restore_reward_scales=restore_reward_scales)
             self.alg.actor.reset()

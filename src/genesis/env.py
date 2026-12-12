@@ -95,9 +95,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         # 共享域随机化需要逐环境电机参数，统一使用 batched DOF 信息。
         self.batch_dofs_info = True
 
-        # 观测、奖励和指令配置
-        self.obs_scales: dict[str, float] = obs_cfg["obs_scales"]
-        self.commands_scale = self._build_commands_scale()
         self.commands_limit = self._build_command_limits()
 
         # 定义训练配置和参数
@@ -115,7 +112,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
         # IMU配置
         self.imu_cfg = self.sensor_noise.imu_options(obs_cfg.get("imu", {}))
-        self.imu_acc_scale = float(obs_cfg["obs_scales"].get("lin_acc", 1.0 / 9.81))
         self.tof_cfg = resolve_tof_cfg(obs_cfg.get("tof"))
         self.tof_observation_enabled = False
         self.tof_clock = ToFSamplingClock(self.tof_cfg, self.dt, num_envs, self.device) if self.tof_cfg["enabled"] else None
@@ -677,17 +673,17 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
     def _update_observations(self):
         """所有 actor/critic 观测在此显式列出；字典顺序就是网络输入顺序。"""
         jump_mode, jump_phase = self._get_jump_observations()
-        commands = torch.concatenate((self.commands * self.commands_scale, jump_mode), dim=-1)
+        commands = torch.concatenate((self.commands, jump_mode), dim=-1)
 
         # actor：可部署的传感器测量、动作、命令及跳跃条件。
         self.obs_components = {
-            "imu_ang_vel": self.imu_ang_vel * self.obs_scales["ang_vel"],  # 3
-            "imu_lin_acc": self.imu_lin_acc * self.imu_acc_scale,  # 3，IMU 比力（含重力）
+            "imu_ang_vel": self.imu_ang_vel,  # 3
+            "imu_lin_acc": self.imu_lin_acc,  # 3，IMU 比力（含重力）
             "projected_gravity": self.projected_gravity,  # 3
-            "joint_pos": (self.measured_joint_pos - self.default_joint_pos) * self.obs_scales["joint_pos"],  # 4
-            "joint_vel": self.measured_joint_vel * self.obs_scales["joint_vel"],  # 4
-            "wheel_vel": self.measured_wheel_vel * self.obs_scales["wheel_vel"],  # 2
-            "leg_length": self.measured_leg_length * self.obs_scales["leg_length"],  # 2
+            "joint_pos": self.measured_joint_pos - self.default_joint_pos,  # 4
+            "joint_vel": self.measured_joint_vel,  # 4
+            "wheel_vel": self.measured_wheel_vel,  # 2
+            "leg_length": self.measured_leg_length,  # 2
             "actions": self.actions,  # 6
             "tof_distance": self._tof_observation(self.tof_history),
             "commands": commands,  # 5：速度、偏航速度、高度目标、两维 jump 模式 one-hot
@@ -698,27 +694,27 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         # critic：与 actor 对齐的通道显式使用真值，再追加特权状态。
         # 未启用 jump 时保留零通道；ToF 课程同时控制 actor/critic 的固定宽度输入。
         self.critic_obs_components = {
-            "imu_ang_vel": self.true_imu_ang_vel * self.obs_scales["ang_vel"],  # 3
-            "imu_lin_acc": self.true_imu_lin_acc * self.imu_acc_scale,  # 3
+            "imu_ang_vel": self.true_imu_ang_vel,  # 3
+            "imu_lin_acc": self.true_imu_lin_acc,  # 3
             "projected_gravity": self.projected_gravity,  # 3
-            "joint_pos": (self.joint_pos - self.default_joint_pos) * self.obs_scales["joint_pos"],  # 4
-            "joint_vel": self.joint_vel * self.obs_scales["joint_vel"],  # 4
-            "wheel_vel": self.wheel_vel * self.obs_scales["wheel_vel"],  # 2
-            "leg_length": self.leg_length * self.obs_scales["leg_length"],  # 2
+            "joint_pos": self.joint_pos - self.default_joint_pos,  # 4
+            "joint_vel": self.joint_vel,  # 4
+            "wheel_vel": self.wheel_vel,  # 2
+            "leg_length": self.leg_length,  # 2
             "actions": self.actions,  # 6
             "tof_distance": self._tof_observation(self.true_tof_history),
             "commands": commands,  # 5
             "jump_phase": jump_phase,  # 4
             # critic特权观测
-            "privileged_base_lin_vel": self.base_lin_vel * self.obs_scales["lin_vel"],  # 3
-            "privileged_wheel_normal_force": self.wheel_normal_force.flatten(1) * self.obs_scales["normal_force"],  # 6
-            "privileged_wheel_tangential_force": self.wheel_tangential_force.flatten(1) * self.obs_scales["tangential_force"],  # 6
+            "privileged_base_lin_vel": self.base_lin_vel,  # 3
+            "privileged_wheel_normal_force": self.wheel_normal_force.flatten(1),  # 6
+            "privileged_wheel_tangential_force": self.wheel_tangential_force.flatten(1),  # 6
             "privileged_wheel_slip": self.wheel_slip.active.to(dtype=self.obs_buf.dtype),  # 2
             "privileged_base_region_contact": self.base_contact_regions.contact,  # 3
-            "privileged_base_region_normal_force": (
-                (self.base_contact_regions.normal_force * self.obs_scales["base_normal_force"]).clamp(0.0, self.obs_cfg["base_contact_force_clip"])
+            "privileged_base_region_normal_force": self.base_contact_regions.normal_force.clamp(
+                0.0, self.obs_cfg["base_contact_force_clip_n"],
             ),  # 3
-            "privileged_base_height": self.base_pos[:, 2:3] * self.obs_scales["base_height"],  # 1：baselink 原点的世界坐标 z
+            "privileged_base_height": self.base_pos[:, 2:3],  # 1：baselink 原点的世界坐标 z
         }
         self.critic_obs_buf = torch.concatenate(tuple(self.critic_obs_components.values()), dim=-1)
 

@@ -2,7 +2,8 @@
 
 - 从 checkpoint 读取 actor_state_dict，并用 cfgs.pkl 重建 RNNModel / MLPModel。
 - 使用 actor.as_onnx() 导出确定性策略。
-- 保留观测归一化；循环策略显式输入、输出隐状态。
+- 输入与仿真中的 actor 观测一致，物理量直接输入，ONNX 保留训练配置中的观测归一化。
+- 循环策略显式输入、输出隐状态。
 - 导出后执行 ONNX 结构检查，并用 ONNX Runtime 与 PyTorch 做单步及连续多步数值对比。
 
 默认 GRU 部署接口：obs [1, obs_dim]、h_in [num_layers, 1, hidden_dim]
@@ -45,7 +46,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from rsl_rl.models import MLPModel, RNNModel  # noqa: E402
-from src_old.genesis.wheel_leg_infantry.tools.run_utils import (  # noqa: E402
+from src.genesis.tools.run_utils import (  # noqa: E402
+    CONFIG_FILENAME,
     load_run_configs,
     resolve_checkpoint,
     resolve_run_dir,
@@ -137,9 +139,6 @@ def build_actor_spec(
     actor_cfg = train_cfg["actor"]
 
     model_class = actor_cfg.get("class_name", "MLPModel")
-    # TrajectoryRNNModel 只改变带 masks 的训练路径，部署推理与 RNNModel 相同。
-    if model_class == "src.genesis.wheel_leg_infantry.trajectory_ppo:TrajectoryRNNModel":
-        model_class = "RNNModel"
     if model_class not in {"MLPModel", "RNNModel"}:
         raise NotImplementedError(
             f"当前导出脚本支持 MLPModel / RNNModel，实际为 {model_class!r}"
@@ -216,7 +215,7 @@ def load_checkpoint_and_config(
         if not checkpoint_path.is_file():
             raise FileNotFoundError(f"Checkpoint 不存在: {checkpoint_path}")
 
-        config_path = checkpoint_path.parent / "cfgs.pkl"
+        config_path = checkpoint_path.parent / CONFIG_FILENAME
         if not config_path.is_file():
             raise FileNotFoundError(
                 f"Checkpoint 同级目录缺少 cfgs.pkl: {config_path}"
@@ -472,6 +471,9 @@ def main() -> None:
     print(f"[export] 已导出: {output_path}")
 
     verify_onnx(output_path, references, onnx_model.input_names, onnx_model.output_names)
+    print("[deploy] 按训练时的顺序构建 obs，物理量使用原单位。")
+    if spec.obs_normalization:
+        print("[deploy] ONNX 使用 checkpoint 中的统计执行观测归一化。")
     if spec.model_class == "RNNModel":
         print("[deploy] 每步将 h_out 传回 h_in；首次推理及回合重置时清零隐状态。")
         if spec.rnn_type == "lstm":

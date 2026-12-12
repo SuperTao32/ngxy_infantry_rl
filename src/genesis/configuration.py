@@ -131,14 +131,6 @@ class EnvironmentConfiguration:
         gate_floor = config["floor"]
         self.tracking_gate = gate_floor + (1.0 - gate_floor) * self.tracking_gate_raw
 
-    def _build_commands_scale(self):
-        """构造 locomotion 的 [vx, wz, base_height] 命令缩放。"""
-        return torch.tensor(
-            [self.obs_scales["lin_vel"], self.obs_scales["ang_vel"], self.obs_scales["base_height"]],
-            dtype=gs.tc_float,
-            device=self.device,
-        )
-
     def _build_command_limits(self, command_cfg=None):
         """构造 [vx, wz, base_height] 的采样上下限。"""
         command_cfg = self.command_cfg if command_cfg is None else command_cfg

@@ -10,6 +10,7 @@ from .tools.distributed import launch_training, training_workers
 from .terrains.stages import terrain_weights_at_iteration
 from .robust.randomization_config import add_randomization_arguments, apply_randomization_arguments
 from .tools.run_utils import (
+    CONFIG_FILENAME,
     add_resume_arguments,
     create_versioned_run_dir,
     load_run_configs,
@@ -64,21 +65,26 @@ def main(argv=None):
 
 
 def _train(args, parser, workers):
+    plan = None
+    saved_configs = None
+    try:
+        if args.resume is not None:
+            plan = workers.primary(resolve_resume_plan, args.log_root, args.exp_name, args.resume, args.checkpoint)
+            saved_configs = workers.primary(load_run_configs, plan.source_run_dir)
+            if saved_configs.get("framework") != FRAMEWORK:
+                parser.error(f"Resume requires a {FRAMEWORK} environment config")
+        elif args.load_weight is not None and (args.load_weight.parent / CONFIG_FILENAME).is_file():
+            # 存档配置可用于检查观测单位，网络和环境仍按当前配置构建。
+            workers.primary(load_run_configs, args.load_weight.parent)
+    except ValueError as exc:
+        parser.error(str(exc))
+    configs = saved_configs if plan is not None and args.resume_config == "saved" else get_cfgs(args.exp_name)
+
     # Multi-GPU device isolation must happen before importing Genesis.
     import genesis as gs
     from .env import WheelLegInfantryEnv
     from .policy_runner import PolicyRunner
 
-    plan = None
-    if args.resume is not None:
-        plan = workers.primary(resolve_resume_plan, args.log_root, args.exp_name, args.resume, args.checkpoint)
-    configs = (
-        deepcopy(workers.primary(load_run_configs, plan.source_run_dir))
-        if plan is not None and args.resume_config == "saved"
-        else get_cfgs(args.exp_name)
-    )
-    if configs.get("framework") != FRAMEWORK:
-        parser.error("This entry requires a v2 environment config; use --load-weight without --resume for older policies")
     configs["train_cfg"]["seed"] = args.seed
     apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
     run_dir = workers.primary(create_versioned_run_dir, args.log_root, args.exp_name)

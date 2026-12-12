@@ -264,17 +264,17 @@
   </actuator>
   <equality>
     <connect name="site1" body1="left_front3_link" body2="left_rear1_link"
-      anchor="-0.09064 0 0.07078" solref="0.002 1" solimp="0.99 0.99 0.01 0.5 2" />
+      anchor="-0.09064 0 0.07078" solref="0.004 1" solimp="0.99 0.99 0.01 0.5 2" />
     <connect name="site2" body1="left_front4_link" body2="left_rear2_link"
-      anchor="-0.11495 -0.0084 -0.00337" solref="0.002 1" solimp="0.99 0.99 0.01 0.5 2" />
+      anchor="-0.11495 -0.0084 -0.00337" solref="0.004 1" solimp="0.99 0.99 0.01 0.5 2" />
     <connect name="site3" body1="left_spring2_link" body2="left_rear2_link"
-      anchor="0.07991 0.00538 0.0045" solref="0.002 1" solimp="0.99 0.99 0.01 0.5 2" />
+      anchor="0.07991 0.00538 0.0045" solref="0.004 1" solimp="0.99 0.99 0.01 0.5 2" />
     <connect name="site4" body1="right_front3_link" body2="right_rear1_link"
-      anchor="-0.09064 0.00385 0.07078" solref="0.002 1" solimp="0.99 0.99 0.01 0.5 2" />
+      anchor="-0.09064 0.00385 0.07078" solref="0.004 1" solimp="0.99 0.99 0.01 0.5 2" />
     <connect name="site5" body1="right_front4_link" body2="right_rear2_link"
-      anchor="-0.11495 -0.0012 -0.00337" solref="0.002 1" solimp="0.99 0.99 0.01 0.5 2" />
+      anchor="-0.11495 -0.0012 -0.00337" solref="0.004 1" solimp="0.99 0.99 0.01 0.5 2" />
     <connect name="site6" body1="right_spring2_link" body2="right_rear2_link"
-      anchor="0.07691 0.00538 -0.0045" solref="0.002 1" solimp="0.99 0.99 0.01 0.5 2" />
+      anchor="0.07691 0.00538 -0.0045" solref="0.004 1" solimp="0.99 0.99 0.01 0.5 2" />
   </equality>
   <sensor>
     <framequat name="imu" objtype="site" objname="base_link_site" />

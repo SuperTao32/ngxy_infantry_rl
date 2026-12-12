@@ -1,4 +1,4 @@
-"""评估入口：加载 v2 配置，支持键盘控制 locomotion、jump 和 recovery。"""
+"""评估入口：支持键盘控制 locomotion、jump 和 recovery。"""
 
 import argparse
 from copy import deepcopy
@@ -47,9 +47,12 @@ def main(argv=None):
         parser.error(str(exc))
     run_dir = resolve_run_dir(args.log_root, args.exp_name, args.version, require_checkpoint=True)
     checkpoint = resolve_checkpoint(run_dir, args.checkpoint)
-    configs = deepcopy(load_run_configs(run_dir))
+    try:
+        configs = deepcopy(load_run_configs(run_dir))
+    except ValueError as exc:
+        parser.error(str(exc))
     if configs.get("framework") != FRAMEWORK:
-        parser.error("This entry requires a v2 environment configuration")
+        parser.error(f"Evaluation requires a {FRAMEWORK} environment config")
     import torch
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     state = (saved.get("infos") or {}).get("infantry_env", {})
