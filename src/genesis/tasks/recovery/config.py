@@ -11,24 +11,30 @@ RESET_POSE_FILES = (
     # "pose_pitch90.json",
     # "pose_pitch-90.json",
 )
+NGXY_RESET_POSE_FILES = (
+    "ngxy_infantry_v1/pose_leg_bb.json",
+    "ngxy_infantry_v1/pose_leg_bf.json",
+    "ngxy_infantry_v1/pose_leg_fb.json",
+    "ngxy_infantry_v1/pose_leg_ff.json",
+)
 
 
-def get_reset_pos_cfg(sources=None, *, probability=0.0):
+def get_reset_pos_cfg(sources=None, *, probability=0.0, reference_height_m=0.22):
     return {
         "pose_pool": load_reset_pose_pool(RESET_POSE_FILES if sources is None else sources),
         "probability": probability,  # 每个待 reset 环境独立决定；未命中时使用 env 默认复位姿态。
-        # 将现有 reset_ranges 转成对快照位置的扰动，默认 z=0.22 对应零扰动。
-        "reference_base_pos": [0.0, 0.0, 0.22],
+        # reset_ranges 的高度等于站立参考高度时，保留快照位置。
+        "reference_base_pos": [0.0, 0.0, reference_height_m],
         "clearance_m": 1e-4,  # 只向上修正穿地；None 关闭几何校正。
     }
 
 
-def get_cfg():
+def get_cfg(*, standing_height_m=0.22, pose_sources=None):
     return {
-        "reset_pos": get_reset_pos_cfg(),
+        "reset_pos": get_reset_pos_cfg(pose_sources, reference_height_m=standing_height_m),
         "max_duration_s": 5.0,
         "stand_up": {
-            "height": 0.22,
+            "height": standing_height_m,
             "height_tolerance": 0.025,
             "max_tilt_deg": 5.0,
             "max_leg_angle_deg": 10.0,
@@ -54,7 +60,7 @@ def get_cfg():
             "success": 50.0,
             "failure": -50.0,
         },
-        "stand_up_height_reference_m": 0.22,
+        "stand_up_height_reference_m": standing_height_m,
         "stand_up_wheel_push_force_reference_n": 250.0,
         "leg_angle_tolerance_deg": 10.0,
         "leg_angle_sigma": 0.5,

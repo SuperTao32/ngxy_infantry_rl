@@ -34,19 +34,19 @@ def default_dynamics_randomization_cfg(*, enabled=False):
         "push": default_push_cfg(),
         "friction": {"enabled": True, "ratio_range": [0.6, 1.4]},
         "base_mass": {"enabled": True, "added_mass_range": [-1.0, 2.0]},  # kg
-        "com_displacement": {"enabled": True, "displacement_range": [-0.01, 0.01]},  # m, xyz 独立
+        "com_displacement": {"enabled": True, "displacement_range": [-0.02, 0.02]},  # m, xyz 独立
         "motor_strength": {"enabled": True, "ratio_range": [0.9, 1.1]},
-        "motor_offset": {"enabled": True, "offset_range": [-0.02, 0.02]},  # rad, 仅腿部位置控制
+        "motor_offset": {"enabled": True, "offset_range": [-0.03, 0.03]},  # rad, 仅腿部位置控制
         "passive_joints": {
             "enabled": True,
-            "frictionloss_range": [0.005, 0.015],  # 被动铰链库仑摩擦，N·m
-            "damping_range": [0.005, 0.015],  # 被动铰链黏性阻尼，N·m·s/rad
+            "frictionloss_range": [0.001, 0.05],  # 被动铰链库仑摩擦，N·m
+            "damping_range": [0.001, 0.05],  # 被动铰链黏性阻尼，N·m·s/rad
             "overrides": {},  # joint_name -> 单独的 frictionloss_range / damping_range
         },
         "gas_spring": {
             "enabled": True,
-            "preload_force_range": [0.95, 1.05],
-            "stiffness_range": [1.0, 1.0],
+            "preload_force_range": [0.85, 1.15],
+            "stiffness_range": [0.85, 1.15],
             "quadratic_stiffness_range": [1.0, 1.0],
             "damping_range": [1.0, 1.0],
         },

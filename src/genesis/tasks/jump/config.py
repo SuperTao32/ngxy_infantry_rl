@@ -5,17 +5,20 @@ MODE_NAMES = ("JUMP_20", "JUMP_40")
 MODE_HEIGHTS = (0.20, 0.40)
 
 
-def get_cfg():
+def get_cfg(*, standing_height_m=0.22, max_height_m=0.40):
     return {
         "probability": 0.0,
         "mode_probabilities": [0.5, 0.5],
         "jump_phase_durations_s": {"takeoff": 0.20, "flight": 0.40, "landing": 0.50},
         "jump_input_duration_s": [0.60, 0.80],
-        "jump_height_reference": {"min_distance_m": 0.22, "max_distance_m": 0.40, "retract_duration_s": 0.10},
-        # 目标均相对本次起跳处的地面高度；沿用旧平地跳的模式阈值。
-        "clearance_targets_m": [0.45, 0.63],
+        "jump_height_reference": {
+            "min_distance_m": standing_height_m, "max_distance_m": max_height_m, "retract_duration_s": 0.10,
+        },
+        # 空中机身目标和成功门槛随站立高度换算，轮底净空直接以起跳地面为基准。
+        "clearance_targets_m": [standing_height_m + 0.23, standing_height_m + 0.41],
         "ground_success_wheel_clearance_m": [0.22, 0.42],
-        "ground_success_base_height_m": [0.43, 0.63],
+        "ground_success_base_height_m": [standing_height_m + 0.21, standing_height_m + 0.41],
+        "flight_wheel_clearance_base_offset_m": standing_height_m - 0.02,
         "ground_base_height_excess_buffer_m": 0.03,
         "jump_max_tilt_deg": 20.0,
         "takeoff_min_airborne_time_s": 0.06,

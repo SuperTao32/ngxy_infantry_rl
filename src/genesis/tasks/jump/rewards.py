@@ -12,6 +12,7 @@ class JumpRewards(RewardBuffer):
         self.env, self.buffers, self.config = env, buffers, config
         self.phase_durations = phase_durations
         self.height_reference_min_m = config["jump_height_reference"]["min_distance_m"]
+        self.wheel_clearance_base_offset_m = config.get("flight_wheel_clearance_base_offset_m", 0.20)
         self.flight_leg_angle_limit_rad = math.radians(config["flight_leg_angle_limit_deg"])
         super().__init__(
             env.num_envs, env.device, env.dt,
@@ -126,7 +127,7 @@ class JumpRewards(RewardBuffer):
         return self.buffers.flight_gate * (progress - previous).clamp_min(0.0) - revoked
 
     def _reward_flight_wheel_clearance(self):
-        ceiling = torch.clamp(self.buffers.jump_base_height - 0.20, min=0.0)
+        ceiling = torch.clamp(self.buffers.jump_base_height - self.wheel_clearance_base_offset_m, min=0.0)
         clearance = torch.minimum(torch.clamp(self.buffers.wheel_clearance, min=0.0), ceiling)
         return self.buffers.flight_gate * clearance
 

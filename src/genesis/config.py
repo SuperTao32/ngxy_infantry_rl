@@ -17,11 +17,14 @@ from assets.robot.gas_spring import (
 from .robust.randomization_config import default_randomization_cfg
 from .sensors.tof import default_tof_cfg
 from .terrains import default_terrain_cfg
-from .tasks.recovery.config import get_cfg as get_recovery_cfg
+from .tasks.recovery.config import NGXY_RESET_POSE_FILES, get_cfg as get_recovery_cfg
 from .tasks.jump.config import get_cfg as get_jump_cfg
 from .tasks.terrain_cross.config import get_cfg as get_terrain_cross_cfg
 
-FRAMEWORK = "wheel_leg_infantry_v2"
+FRAMEWORK = "ngxy_infantry_v1"
+STANDING_HEIGHT_M = 0.11
+MAX_BASE_HEIGHT_M = 0.29
+HIGH_BASE_HEIGHT_M = 0.24
 
 
 def get_train_cfg(exp_name: str) -> dict:
@@ -72,7 +75,7 @@ def get_train_cfg(exp_name: str) -> dict:
         # 日志与 checkpoint。
         "experiment_name": exp_name,
         "run_name": exp_name,
-        "save_interval": 100,
+        "save_interval": 500,
         "logger": "tensorboard",
         "upload_model": False,
     }
@@ -108,7 +111,7 @@ def get_env_cfg() -> dict:
         "spring_names": list(GAS_SPRING_JOINT_NAMES),
         "base_link_name": "base_link",
         # 机器人几何与物理参数。
-        "wheel_radius": 0.06,
+        "wheel_radius": 0.065,
         "gravity_magnitude": 9.81,
         # 虚拟腿仅作为观测和诊断；站立目标使用平地上的实际 base z。
         "leg_upper_link_length": 0.21,
@@ -158,15 +161,16 @@ def get_env_cfg() -> dict:
         "tilt_termination_duration_s": 3.20,
         "base_contact_termination_duration_s": 3.20,
         # 默认重置范围；可由课程调整。命中 recovery 姿态池时，位置减去其 reference_base_pos 后叠加到快照。
-        # 从 0.22 m 起步只保留很小的落地行程，避免策略还没输出就先自由落体。
-        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [0.22, 0.22]],
+        # 默认关节姿态双轮触地时基座约 0.078 m，复位只留少量落地行程。
+        "standing_height_m": STANDING_HEIGHT_M,
+        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, STANDING_HEIGHT_M]],
         "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
         "base_init_lin_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
         "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
         "control_dt": 0.01,
-        "recovery": get_recovery_cfg(),
-        "jump": get_jump_cfg(),
-        "terrain_cross": get_terrain_cross_cfg(),
+        "recovery": get_recovery_cfg(standing_height_m=STANDING_HEIGHT_M, pose_sources=NGXY_RESET_POSE_FILES),
+        "jump": get_jump_cfg(standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT_M),
+        "terrain_cross": get_terrain_cross_cfg(standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT_M),
     }
 
 
@@ -181,8 +185,9 @@ def get_obs_cfg() -> dict:
         # actor 包含 6D actions、5D 命令（运动目标与两维 jump 模式）及 4D 跳跃阶段编码。
         # 固定保留 ToF 通道，课程开启前输入全零；共 (36 + 4 * history_frames)D。
         "tof": default_tof_cfg(
-            enabled=True,
-            include_in_observation=True,
+            enabled=False,
+            include_in_observation=False,
+            mount_z_offset_m=0.15,  # 新模型底板相对基座原点高约 0.15 m。
             history_frames=1,
             update_hz=50.0,  # ToF 更新频率；历史仅在新测距帧到来时推进。
             max_range_m=1.0,  # 测距量程，单位 m；独立于观测缩放参考距离。
@@ -214,14 +219,14 @@ def get_command_cfg() -> dict:
         "num_commands": 3,
         "lin_vel_range": [3.0, 3.0],
         "ang_vel_range": [-6.0, 6.0],
-        "base_height_range": [0.2, 0.38],
+        "base_height_range": [STANDING_HEIGHT_M, MAX_BASE_HEIGHT_M],
         "standing_probability": 0.1,
         "high_speed_ang_vel": {
             "lin_vel_threshold": 1.5,
             "max_abs_ang_vel": 2.0,
         },
         "high_base_height_velocity_limits": {
-            "base_height_threshold": 0.32,
+            "base_height_threshold": HIGH_BASE_HEIGHT_M,
             "max_abs_lin_vel": 2.0,
             "max_abs_ang_vel": 3.0,
         },
@@ -278,7 +283,7 @@ def get_curriculum_cfg() -> dict:
                     "tof": {"enabled": False},
                     "terrain_weights": {"plane": 1.0},  # 未列出的地形权重为 0，先学平地。
                     "reset_ranges": {
-                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [0.22, 0.22]],
+                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, STANDING_HEIGHT_M]],
                         "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_lin_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
@@ -287,7 +292,7 @@ def get_curriculum_cfg() -> dict:
                         "standing_probability": 1.0,
                         "lin_vel_range": [0.0, 0.0],
                         "ang_vel_range": [0.0, 0.0],
-                        "base_height_range": [0.22, 0.22],
+                        "base_height_range": [STANDING_HEIGHT_M, STANDING_HEIGHT_M],
                     },
                     "domain_rand": {
                         "strength": 0.0,
@@ -308,7 +313,7 @@ def get_curriculum_cfg() -> dict:
                         "tracking_sigma": 0.1,
                     },
                     "reset_ranges": {
-                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [0.22, 0.22]],
+                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, STANDING_HEIGHT_M]],
                         "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_lin_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
@@ -317,7 +322,7 @@ def get_curriculum_cfg() -> dict:
                         "standing_probability": 0.1,
                         "lin_vel_range": [-1.2, 1.2],
                         "ang_vel_range": [-2.0, 2.0],
-                        "base_height_range": [0.2, 0.32],
+                        "base_height_range": [STANDING_HEIGHT_M, HIGH_BASE_HEIGHT_M],
                     },
                     "tracking_gate": {
                         "attitude_full_angle_deg": 1.0,
@@ -345,7 +350,7 @@ def get_curriculum_cfg() -> dict:
                         "standing_probability": 0.25,
                         "lin_vel_range": [-3.2, 3.2],
                         "ang_vel_range": [-5.0, 5.0],
-                        "base_height_range": [0.2, 0.38],
+                        "base_height_range": [STANDING_HEIGHT_M, MAX_BASE_HEIGHT_M],
                     },
                     "tracking_gate": {
                         "height_full_error": 0.02,
@@ -370,7 +375,7 @@ def get_curriculum_cfg() -> dict:
                         "tracking_sigma": 0.02,
                     },
                     "reset_ranges": {
-                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [0.22, 0.50]],
+                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, 0.39]],
                         "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_lin_vel_range": [[-0.5, 0.5], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [-1.0, 1.0]],
@@ -398,13 +403,13 @@ def get_curriculum_cfg() -> dict:
                 "start_iteration": 4000,
                 "targets": {
                     "domain_rand": {
-                        "strength": 0.3,
+                        "strength": 0.4,
                     },
                     "sensor_noise": {
-                        "strength": 0.3,
+                        "strength": 0.4,
                     },
                     "wheel_slip": {
-                        "strength": 0.3,
+                        "strength": 0.4,
                     },
                 },
             },
@@ -413,13 +418,13 @@ def get_curriculum_cfg() -> dict:
                 "start_iteration": 5000,
                 "targets": {
                     "domain_rand": {
-                        "strength": 0.5,
+                        "strength": 0.7,
                     },
                     "sensor_noise": {
-                        "strength": 0.5,
+                        "strength": 0.7,
                     },
                     "wheel_slip": {
-                        "strength": 0.5,
+                        "strength": 0.7,
                     },
                 },
             },
@@ -428,13 +433,13 @@ def get_curriculum_cfg() -> dict:
                 "start_iteration": 7000,
                 "targets": {
                     "domain_rand": {
-                        "strength": 0.7,
+                        "strength": 1.0,
                     },
                     "sensor_noise": {
-                        "strength": 0.7,
+                        "strength": 1.0,
                     },
                     "wheel_slip": {
-                        "strength": 0.7,
+                        "strength": 1.0,
                     },
                 },
             },

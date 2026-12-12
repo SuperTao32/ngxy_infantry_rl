@@ -78,7 +78,7 @@ TERRAIN_REWARD_OVERRIDES = {
 }
 
 
-def get_cfg():
+def get_cfg(*, standing_height_m=0.22, max_height_m=0.38):
     config = {
         "standing_reward_scales": dict(TERRAIN_REWARD_OVERRIDES["standing"]),
         "finish_distance_m": 0.3,  # 双轮越过几何终点后再前进的距离。
@@ -89,13 +89,13 @@ def get_cfg():
                 "reset": {
                     "distance_range_m": [0.7, 1.2],  # 基座到障碍起点的 x 向距离。
                     "yaw_range_deg": [-5.0, 5.0],  # 相对地块 +x 的朝向。
-                    "base_height_m": 0.22,
+                    "base_height_m": standing_height_m,
                     "standing_tof_margin_m": 0.02,  # 停车出生时，前向 ToF 光心和落点距地形边缘的余量。
                 },
                 "commands": {
                     "lin_vel_range": [0.5, 2.5],
                     "ang_vel_range": [-0.1, 0.1],
-                    "base_height_range": [0.22, 0.28],
+                    "base_height_range": [standing_height_m, standing_height_m + 0.06],
                     "standing_probability": None,  # None 跟随全局课程；特殊地形仅在 reset 抽停车回合。
                 },
                 "tracking_gate": {
@@ -140,7 +140,7 @@ def get_cfg():
             {
                 "lin_vel_range": [1.5, 2.5],
                 "ang_vel_range": [0.0, 0.0],
-                "base_height_range": [0.38, 0.38],
+                "base_height_range": [max_height_m, max_height_m],
                 "standing_probability": None,
             }
         )

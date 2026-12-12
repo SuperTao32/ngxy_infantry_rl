@@ -270,7 +270,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.scene = gs.Scene(
             sim_options=gs.options.SimOptions(
                 dt=self.dt,
-                substeps=20,
+                substeps=5,
             ),
             rigid_options=gs.options.RigidOptions(
                 batch_dofs_info=self.batch_dofs_info,
@@ -887,6 +887,9 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.base_ang_vel[reset_env_ids] = reset_base_ang_vel_body
         self.projected_gravity[reset_env_ids] = reset_projected_gravity
         self.imu_ang_vel[reset_env_ids] = reset_base_ang_vel_body
+        gyro_bias = self.sensor_noise.reset_imu(reset_env_ids)
+        if gyro_bias is not None:
+            self.imu_ang_vel[reset_env_ids] += gyro_bias
         self.true_imu_ang_vel[reset_env_ids] = reset_base_ang_vel_body
         self.joint_pos[reset_env_ids] = reset_joint_pos
         self.leg_length[reset_env_ids] = reset_leg_length
