@@ -11,10 +11,11 @@ class InteractiveEnv(WheelLegInfantryEnv):
     def __init__(self, num_envs, **kwargs):
         if num_envs != 1 or not kwargs.get("evaluation"):
             raise ValueError("InteractiveEnv requires one evaluation robot")
+        self.standing_height_m = kwargs["env_cfg"].get("standing_height_m", 0.22)
         super().__init__(num_envs, **kwargs)
         zeros = [[0.0, 0.0] for _ in range(3)]
         self._apply_reset_ranges({
-            "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [0.22, 0.22]],
+            "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [self.standing_height_m, self.standing_height_m]],
             "base_init_rpy_offset_range_deg": zeros,
             "base_init_lin_vel_range": zeros,
             "base_init_ang_vel_range": zeros,
@@ -28,7 +29,7 @@ class InteractiveEnv(WheelLegInfantryEnv):
         if not allow_jump:
             self.commands[mask, :2] = 0.0
             low, high = self.command_cfg["base_height_range"]
-            self.commands[mask, 2] = min(max(0.22, low), high)
+            self.commands[mask, 2] = min(max(self.standing_height_m, low), high)
         self.recovery.apply_commands(self.commands)
 
     def return_to_drive(self):

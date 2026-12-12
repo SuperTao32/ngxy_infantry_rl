@@ -57,12 +57,12 @@ terrain = configs["env_cfg"]["terrain_cross"]["terrains"]["stairs"]
 terrain["reset"] = {
     "distance_range_m": [0.8, 1.2],  # 基座到障碍起点沿 x 的距离，m。
     "yaw_range_deg": [-5.0, 5.0],    # 相对 +x 朝向，度。
-    "base_height_m": 0.22,          # 相对出生点地面的基座高度。
+    "base_height_m": 0.11,          # 相对出生点地面的基座高度。
 }
 terrain["commands"] = {
     "lin_vel_range": [0.5, 1.0],
     "ang_vel_range": [0.0, 0.0],
-    "base_height_range": [0.22, 0.28],
+    "base_height_range": [0.11, 0.17],
 }
 ```
 
@@ -123,7 +123,7 @@ checkpoint 保存各地形奖励权重、当前难度和未满判定窗口的累
 5. 站稳完成的这一步结算 recovery 奖励；下一步恢复 locomotion 命令，不重置物理状态或策略记忆。
 
 恢复期间允许倾倒与机身接触，恢复超时或求解器错误仍终止回合。
-recovery 的 `config.py` 中，`RESET_POSE_FILES` 指定 `reset_pos/` 内的文件清单。
+recovery 的 `config.py` 中，`NGXY_RESET_POSE_FILES` 指定当前模型在 `reset_pos/ngxy_infantry_v1/` 内的姿态清单。
 创建配置时将 JSON 读入 `recovery.reset_pos.pose_pool`，存档后 reset 只采样数值模板，
 不再读取文件。每个待 reset 的环境独立进行概率采样，命中后再从池中均匀选取模板。
 未命中时使用 env 默认朝向、关节位置及原始 `reset_ranges`，采样编号为 `-1`，也不进行快照穿地校正。
@@ -141,8 +141,8 @@ recovery 的 `config.py` 中，`RESET_POSE_FILES` 指定 `reset_pos/` 内的文�
 | base 速度 | 从 `base_init_lin_vel_range` / `base_init_ang_vel_range` 采样 |
 | 关节位置 | 完整还原 JSON 中的电机、被动关节、轮子和弹簧位置 |
 
-默认 `reference_base_pos=[0, 0, 0.22]`。例如 JSON 的 z 为 `0.1456`：
-范围 `[0.22, 0.22]` 保留该高度；范围 `[0.22, 0.24]` 在该高度上增加 `0~0.02 m`。
+当前模型使用 `reference_base_pos=[0, 0, 0.11]`。范围 `[0.11, 0.11]` 保留 JSON 高度，
+范围 `[0.11, 0.13]` 在 JSON 高度上增加 `0~0.02 m`。
 姿态范围全零时保留 JSON 朝向。位置和姿态扰动后如碰撞体穿地，只向上修正高度，
 `clearance_m=None` 可关闭此校正。
 
@@ -190,9 +190,10 @@ jump 先迁入旧版平地跳的奖励公式、默认权重和参数，权重位
 | 落地 | 首次任意轮/机身触地前的竖直速度、三轴加速度、软着陆和落地稳定奖励 |
 | 结果 | 合格腾空达到高度门槛的一次性成功、失效或窗口结束未成功时的一次性失败 |
 
-高度以每次触发 jump 时的当地地面为固定基准，base 目标为 `0.45/0.63 m`；
-轮底及 base 成功门槛沿用旧版平地跳。达到高度门槛即可记录成功，不等待落地或连续站稳；
-软着陆和落地稳定奖励仍独立结算。落地后站高和二次腾空不能补成绩。
+高度以每次触发 jump 时的当地地面为固定基准。当前模型的 base 目标为 `0.34/0.52 m`，
+base 和轮底的成功门槛分别为 `0.32/0.52 m` 和 `0.22/0.42 m`。起跳前后使用
+`0.11–0.29 m` 的基座到轮底距离轨迹。达到高度门槛即可记录成功。软着陆和落地稳定奖励独立结算。
+落地后站高和二次腾空不能补成绩。
 `JumpRewardState` 保存连续腾空资格与峰值；倾角超限或 env 物理终止会撤销已认可的峰值，
 追回已发高度进度和成功奖励，并补齐已结算的缺高惩罚。成功奖励只撤回一次，
 最终统计按跳跃窗口结束或回合终止时的有效结果计算。过倾阈值由 `jump_max_tilt_deg` 配置。
@@ -337,9 +338,11 @@ TensorBoard 的 `terrain_sampling/<地形>/probability` 记录当前目标比例
 ```python
 from src.genesis.tasks.recovery.config import get_reset_pos_cfg
 
-configs["env_cfg"]["recovery"]["reset_pos"] = get_reset_pos_cfg([
-    "pose_leg_bb.json", "pose_pitch90.json",
-])
+env_cfg = configs["env_cfg"]
+env_cfg["recovery"]["reset_pos"] = get_reset_pos_cfg(
+    ["ngxy_infantry_v1/pose_leg_bb.json", "ngxy_infantry_v1/pose_leg_bf.json"],
+    reference_height_m=env_cfg["standing_height_m"],
+)
 ```
 
 ```bash

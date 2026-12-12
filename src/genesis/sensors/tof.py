@@ -10,7 +10,7 @@ from ..robust.sensor_randomization import ToFRandomization, sanitize_tof_distanc
 
 def default_tof_cfg(
     *, enabled=False, include_in_observation=True, history_frames=1, update_hz=50.0, max_range_m=1.2,
-    forward_reference_distance_m=1.0, downward_reference_distance_m=0.5,
+    forward_reference_distance_m=1.0, downward_reference_distance_m=0.5, mount_z_offset_m=0.0,
 ):
     # base_link 坐标为 X 前、Y 左、Z 上；前向组位于前侧底缘，下向组位于底部左右。
     # 主体碰撞盒底面为 z=-0.167001，前面为 x=0.267485。
@@ -25,13 +25,13 @@ def default_tof_cfg(
         "min_range_m": 0.0,
         "max_range_m": max_range_m,
         "sensors": [
-            {"name": "tof_left", "pos_offset": [0.28, 0.15, -0.13], "downward_angle_deg": 45.0,
+            {"name": "tof_left", "pos_offset": [0.28, 0.15, -0.13 + mount_z_offset_m], "downward_angle_deg": 45.0,
              "reference_distance_m": forward_reference_distance_m},
-            {"name": "tof_right", "pos_offset": [0.28, -0.15, -0.13], "downward_angle_deg": 45.0,
+            {"name": "tof_right", "pos_offset": [0.28, -0.15, -0.13 + mount_z_offset_m], "downward_angle_deg": 45.0,
              "reference_distance_m": forward_reference_distance_m},
-            {"name": "tof_down_left", "pos_offset": [0.10, 0.12, -0.18], "downward_angle_deg": 90.0,
+            {"name": "tof_down_left", "pos_offset": [0.10, 0.12, -0.18 + mount_z_offset_m], "downward_angle_deg": 90.0,
              "reference_distance_m": downward_reference_distance_m},
-            {"name": "tof_down_right", "pos_offset": [0.10, -0.12, -0.18], "downward_angle_deg": 90.0,
+            {"name": "tof_down_right", "pos_offset": [0.10, -0.12, -0.18 + mount_z_offset_m], "downward_angle_deg": 90.0,
              "reference_distance_m": downward_reference_distance_m},
         ],
     }

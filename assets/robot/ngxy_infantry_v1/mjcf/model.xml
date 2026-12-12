@@ -26,7 +26,7 @@
   </asset>
 
   <worldbody>
-    <body name="base_link" pos="0 0 0.078" quat="1 0 0 0">
+    <body name="base_link" pos="0 0 0" quat="1 0 0 0">
       <inertial pos="0.003825 0.000109 0.093571" mass="14.544"
         fullinertia="0.197695475 0.213540099 0.334088222 -0.00061225792 0.00349284297 4.42536888e-05" />
       <joint name="root_float" type="free" />
