@@ -1,9 +1,11 @@
 """为离线回放和串口验证加载当前辨识参数。"""
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
+from tools.sysid.gas_spring import GAS_SPRING_FIT_NOMINALS
 from tools.sysid.legs import sysid_leg
 from tools.sysid.wheels import sysid_wheels
 
@@ -18,7 +20,8 @@ def load_params(cfg, path: Path | None):
             has_armature = any(f"armature_{side}" in saved for side in sysid_wheels.WHEEL_JOINTS)
             params = sysid_wheels.build_params(cfg, include_armature=has_armature)
         else:
-            params = sysid_leg.build_params(cfg)
+            gas_spring = tuple(name for name in GAS_SPRING_FIT_NOMINALS if f"gas_spring_{name}" in saved)
+            params = sysid_leg.build_params(replace(cfg, fit_gas_spring=gas_spring))
         for name, parameter in params.items():
             if name not in saved:
                 raise ValueError(f"{path}: 缺少参数 {name}")

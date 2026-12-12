@@ -2,9 +2,10 @@
 """
 左右腿闭链机构的 MuJoCo 系统辨识脚本。
 
-辨识四个主动关节等效参数：
+默认辨识四个主动关节等效参数：
     damping_front, damping_rear      黏性阻尼 [Nms/rad]
     friction_front, friction_rear    库仑摩擦 [Nm]
+也可单独辨识气弹簧，此时腿部关节参数沿用 MJCF。
 
 测量输入：
     主动关节参考角度 ref_q [rad]。MuJoCo 以仿真关节状态闭环计算 PD 力矩。
@@ -41,7 +42,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 from tools.sysid.filtering import align_sample_grid, lowpass
 from tools.sysid.fit_curves import save_fit_curves
-from tools.sysid.gas_spring import build_model_with_gas_springs, configure_gas_spring
+from tools.sysid.gas_spring import GAS_SPRING_FIT_NOMINALS, build_model_with_gas_springs, configure_gas_spring, gas_spring_modifier
+
+
+DEFAULT_GAS_SPRING_FIT = ("preload_force", "stiffness", "quadratic_stiffness", "damping")
 
 
 @dataclass(frozen=True)
@@ -78,6 +82,9 @@ class SysIDConfig:
     max_iters: int = 100
     threads: int = 0  # <= 0 时由 SysID 库选择线程数。
 
+    # 非空时只拟合选中的气弹簧参数，名称见 GAS_SPRING_FIT_NOMINALS。
+    fit_gas_spring: tuple[str, ...] = ()
+
     @property
     def active_joints(self) -> dict[str, str]:
         return {channel: f"{self.leg}_{channel}1_joint" for channel in ("front", "rear")}
@@ -102,15 +109,16 @@ class SysIDConfig:
 CONFIGS = {
     leg: SysIDConfig(
         leg=leg,
-        model=PROJECT_ROOT / f"assets/robot/ngxy_infantry_v1/mjcf/{leg}_leg_no_gas_spring.xml",
+        model=PROJECT_ROOT / f"assets/robot/ngxy_infantry_v1/mjcf/{leg}_leg.xml",
         data=(
             # PROJECT_ROOT / f"logs/sysid/left_leg_20261210_205739.csv",
             # PROJECT_ROOT / f"logs/sysid/left_leg_20261210_205221.csv",
             # PROJECT_ROOT / f"logs/sysid/left_leg_20261210_232428.csv",
-            PROJECT_ROOT / f"logs/sysid/right_leg_20261210_233848.csv",
-            PROJECT_ROOT / f"logs/sysid/right_leg_20261211_001057.csv",
+            # PROJECT_ROOT / f"logs/sysid/right_leg_20261210_233848.csv",
+            # PROJECT_ROOT / f"logs/sysid/right_leg_20261211_001057.csv",
+            PROJECT_ROOT / f"logs/sysid/right_leg_20261211_174931.csv",
         ),  # 可在这里配置 CSV 路径，或运行时使用 --data。
-        out=PROJECT_ROOT / f"tools/sysid/results/{leg}_leg",
+        out=PROJECT_ROOT / f"tools/sysid/results/{leg}_leg_gas_spring",
     )
     for leg in ("left", "right")
 }
@@ -269,6 +277,22 @@ def joint_modifier(joint_name: str, attr: str):
 
 def build_params(cfg: SysIDConfig) -> sysid.ParameterDict:
     params = sysid.ParameterDict()
+    if cfg.fit_gas_spring:
+        unknown = set(cfg.fit_gas_spring).difference(GAS_SPRING_FIT_NOMINALS)
+        if unknown:
+            raise ValueError(f"未知的气弹簧辨识参数 {sorted(unknown)}")
+        for name, nominal in GAS_SPRING_FIT_NOMINALS.items():
+            if name in cfg.fit_gas_spring:
+                params.add(
+                    sysid.Parameter(
+                        f"gas_spring_{name}",
+                        nominal=nominal,
+                        min_value=0.0,
+                        max_value=np.inf,
+                        modifier=gas_spring_modifier(cfg.spring_joint, name),
+                    )
+                )
+        return params
 
     for parameter, field in (("damping", "damping"), ("friction", "frictionloss")):
         for channel, joint in cfg.active_joints.items():
@@ -319,11 +343,14 @@ def main(cfg: SysIDConfig):
     # 输入 MJCF 已经是固定基座、悬空的单腿模型。
     print(f"[model] SysID MJCF: {cfg.model}")
     spec = load_spec(cfg)
+    has_spring = spec.joint(cfg.spring_joint) is not None
+    if cfg.fit_gas_spring and not has_spring:
+        raise ValueError(f"请用 --model 指定含气弹簧关节 {cfg.spring_joint} 的单腿 MJCF")
     model = spec.compile()
 
     print(f"[model] nq={model.nq}, nv={model.nv}, nu={model.nu}, " f"neq={model.neq}, nsensordata={model.nsensordata}")
-    if spec.joint(cfg.spring_joint) is not None:
-        print(f"[model] nominal gas spring law on {cfg.spring_joint}")
+    if has_spring:
+        print(f"[model] gas spring law on {cfg.spring_joint}")
     print(f"[model] 位置 PD，输入为 ref_q [rad]，Kp={cfg.joint_kp:g}，Kd={cfg.joint_kd:g}")
 
     print("[initial] 每条轨迹用 CSV 首帧实测角度求解闭链初态，qvel=0")
@@ -367,7 +394,7 @@ def main(cfg: SysIDConfig):
 
     residual_fn = sysid.build_residual_fn(**residual_kwargs)
 
-    print("\n[sysid] optimizing 4 parameters:")
+    print(f"\n[sysid] optimizing {params.size} parameters:")
     for name, p in params.parameters.items():
         print(f"  {name:18s} x0={float(p.value[0]):.6g} " f"[{float(p.min_value[0]):.6g}, {float(p.max_value[0]):.6g}]")
 
@@ -405,18 +432,27 @@ def main(cfg: SysIDConfig):
 
 
 def cli(argv=None):
-    parser = argparse.ArgumentParser(description="拟合所选腿的前后主动关节阻尼和摩擦。")
+    parser = argparse.ArgumentParser(description="拟合单腿的主动关节阻尼和摩擦，或单独拟合气弹簧。")
     parser.add_argument("--leg", choices=CONFIGS, default="left", help="辨识侧，默认 left")
     parser.add_argument("--data", nargs="+", type=Path, help="用于联合拟合的 CSV 文件")
     parser.add_argument("--model", type=Path, help="所选腿的单腿 MJCF")
     parser.add_argument("--out", type=Path, help="输出目录")
     parser.add_argument("--sample-rate-hz", type=float, help="CSV 采样频率，默认 500 Hz")
+    parser.add_argument(
+        "--fit-gas-spring", nargs="*", choices=tuple(GAS_SPRING_FIT_NOMINALS),
+        help="固定腿部关节参数，只拟合气弹簧。省略参数名时固定零位压缩量，拟合预载力、线性刚度、二次刚度和阻尼",
+    )
     args = parser.parse_args(argv)
     overrides = {name: getattr(args, name) for name in ("model", "out", "sample_rate_hz") if getattr(args, name) is not None}
     if args.data is not None:
         overrides["data"] = tuple(args.data)
+    if args.fit_gas_spring is not None:
+        overrides["fit_gas_spring"] = tuple(args.fit_gas_spring) or DEFAULT_GAS_SPRING_FIT
     try:
-        main(replace(CONFIGS[args.leg], **overrides))
+        cfg = replace(CONFIGS[args.leg], **overrides)
+        if cfg.fit_gas_spring and args.out is None:
+            cfg = replace(cfg, out=cfg.out / "gas_spring")
+        main(cfg)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"SysID: {exc}\n")
 

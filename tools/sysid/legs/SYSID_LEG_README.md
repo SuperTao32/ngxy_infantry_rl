@@ -1,6 +1,6 @@
 # 单腿闭链系统辨识
 
-`sysid_leg.py` 用同一套 MuJoCo 流程辨识左腿或右腿的前后主动关节。每次拟合四个参数。
+`sysid_leg.py` 可辨识左腿或右腿。默认拟合四个主动关节参数，也可单独辨识气弹簧。
 
 | 参数 | 含义 |
 | --- | --- |
@@ -16,11 +16,31 @@
 .venv/bin/python tools/sysid/legs/sysid_leg.py --leg right --data logs/sysid/right_trial1.csv logs/sysid/right_trial2.csv
 ```
 
-省略 `--leg` 时默认辨识左腿。默认加载 `assets/robot/wheelbipeV14_2/mjcf/<leg>_leg.xml`。更换模型时用 `--model` 指定对应侧的单腿 MJCF。
+省略 `--leg` 时默认辨识左腿。默认加载 `assets/robot/ngxy_infantry_v1/mjcf/<leg>_leg_no_gas_spring.xml`。更换模型时用 `--model` 指定对应侧的单腿 MJCF。
 
 每条轨迹用 CSV 首帧的 `q_front`、`q_rear` 固定主动关节角度，再根据 MJCF 的闭链约束和限位求解从动关节。轮轴角度沿用 MJCF 默认值，所有初始速度为零。MuJoCo 以 CSV 的参考角度为目标，每步用仿真的关节角度和速度计算 `τ = Kp × (ref_q − q_sim) − Kd × dq_sim`，沿用 MJCF 的力矩限幅。CSV 的实测角度和速度作为拟合观测。
 
-`joint_kp` 和 `joint_kd` 默认分别为 50 N·m/rad 和 2 N·m·s/rad。采集时使用其他增益时，在脚本配置中填写实际值。闭链约束、被动关节参数和轮轴动力学均采用源 MJCF 的设置。模型装有气弹簧时，使用[标称气弹簧模型](../../../assets/robot/gas_spring.py)。
+`joint_kp` 和 `joint_kd` 默认分别为 50 N·m/rad 和 2 N·m·s/rad。采集时使用其他增益时，在脚本配置中填写实际值。闭链约束、被动关节参数和轮轴动力学均采用源 MJCF 的设置。
+
+### 气弹簧辨识
+
+用 `--model` 指定含对应侧气弹簧滑动关节和执行器的单腿 MJCF，再加 `--fit-gas-spring`。主动关节的阻尼和摩擦沿用输入 MJCF。如果已有带气弹簧的关节辨识模型，可以直接传入之前导出的 XML。省略参数名时，拟合预载力、线性刚度、二次刚度和阻尼，零位压缩量固定为模型中的值，普通 MJCF 使用标称值 0.054 m。也可以列出任意子集，例如 `--fit-gas-spring preload_force stiffness`。将 `stroke_at_zero_position` 显式列入所选参数即可拟合零位压缩量。CSV 格式相同。[气弹簧力模型](../../../assets/robot/gas_spring.py)
+
+| 选项参数名 | 含义 | 初值 |
+| --- | --- | --- |
+| `preload_force` | 预载力 | 400 N |
+| `stiffness` | 线性刚度 | 2857.14 N/m |
+| `quadratic_stiffness` | 二次刚度 | 0 N/m² |
+| `damping` | 气弹簧阻尼 | 0 N·s/m |
+| `stroke_at_zero_position` | 滑动关节零位对应的压缩量 | 0.054 m |
+
+所选参数的搜索范围为非负值。其余气弹簧参数沿用模型已有的值，普通 MJCF 使用标称值。近似恒定的压缩量难以区分预载与刚度。如果气弹簧始终处于未达到最大压缩量的受力区间，零位压缩量的变化可以由预载和刚度抵消。
+
+```bash
+.venv/bin/python tools/sysid/legs/sysid_leg.py --leg left \
+  --model assets/robot/ngxy_infantry_v1/mjcf/left_leg.xml \
+  --data logs/sysid/left_trial.csv --fit-gas-spring
+```
 
 ## 采集数据
 
@@ -43,6 +63,6 @@ time,ref_q_front,ref_q_rear,q_front,q_rear,dq_front,dq_rear
 
 ## 输出
 
-每侧默认写入 `tools/sysid/results/<leg>_leg/`，可通过 `--out` 指定其他目录。输出包含 `identified_params.npz`、`<leg>_leg_closed_chain.xml`、拟合报告和各条轨迹的 `fit_curves_*.png`。在 Python 中重新加载含气弹簧的导出 XML 后，调用 `tools.sysid.gas_spring.enable_gas_springs(model)` 启用气弹簧。
+主动关节辨识默认写入 `tools/sysid/results/<leg>_leg/`，气弹簧辨识默认写入该目录下的 `gas_spring/`。可通过 `--out` 指定其他目录。输出包含只记录本次拟合参数的 `identified_params.npz`、`<leg>_leg_closed_chain.xml`、拟合报告和各条轨迹的 `fit_curves_*.png`。在 Python 中重新加载含气弹簧的导出 XML 后，调用 `tools.sysid.gas_spring.enable_gas_springs(model)` 启用气弹簧。
 
-串口实时验证接收实测力矩，并用串口段首帧的角度求解闭链初态。`--target` 使用 `left_leg` 或 `right_leg`。若辨识时更换了模型或输出目录，给实时验证传入配套的 `--model` 或 `--params`。
+使用气弹簧辨识结果进行回放或串口实时验证时，用 `--model` 传入辨识时使用的单腿 MJCF，用 `--params` 指定气弹簧辨识的 NPZ。串口实时验证接收实测力矩，并用串口段首帧的角度求解闭链初态。`--target` 使用 `left_leg` 或 `right_leg`。
