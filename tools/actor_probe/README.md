@@ -1,0 +1,29 @@
+# Actor 仿真实车对照
+
+在项目根目录运行，选用实车部署策略对应的 checkpoint，训练配置须使用当前 `ngxy_infantry_v1` 框架的物理量观测。工具从同目录的 `cfgs.pkl` 读取车型和策略配置，对照场景使用平地并关闭域随机化、传感器噪声和随机打滑。
+
+```bash
+.venv/bin/python -m tools.actor_probe \
+  --checkpoint-path logs/your_experiment/version_0000/model_1000.pt \
+  --output /tmp/actor_probe.csv
+```
+
+也可以用 `-e 实验名 --version 版本号 --checkpoint 轮次` 选择 checkpoint，使用 `--cpu` 可在 CPU 上运行。
+
+- 窗口启动时暂停。拖动 `Pose` 中的数值，或按 `Ctrl` 点击后输入精确值。车身角度为世界系 RPY，`Base Z` 是机身原点到平地的高度。左右腿各用训练中的虚拟腿长和摆角定位。摆放后速度、动作历史和 GRU/LSTM 记忆归零，立即显示该姿态下的推理结果。
+- 新车型可在 `Pose` 中选 `Default pose` 或 [复位目录](../../src/genesis/tasks/recovery/reset_pos/ngxy_infantry_v1) 里的 `pose_leg_*` 模板，再点 `Reset pose`。模板按完整关节姿态复位，并使用训练中的离地校正。复位后暂停并清空策略记忆。
+- `Commands` 可输入当前前进速度、偏航角速度和目标高度。`Step` 执行一个控制周期，`Run` 连续执行。每帧的姿态和观测对应本次推理开始时刻。
+- `Motor torque output` 默认开启。取消勾选后，从下一控制步起，四个腿电机和两个轮电机同时切到零力矩控制，actor 继续推理。开关在姿态复位后保留，也可用 `--no-torque-output` 从关闭状态启动。
+- `Input` 按从 0 开始的部署输入索引显示。IMU、关节速度、轮速、腿长及指令采用原单位，归一化由策略网络内部执行。关节位置的 `Physical` 是绝对关节角，`Input` 是相对默认关节角的偏差，单位均为 rad。启用 ToF 时，`Input` 沿用各传感器的参考距离处理。
+- `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是物理步实际下发的位置或速度目标，包含 checkpoint 的动作延迟设置。暂停预览或关闭力矩输出时，`Applied` 留空。
+- `Copy frame CSV` 复制当前显示的一帧，`--output` 持续记录预览帧和物理步。用 `obs_*_input` 和 `action_*_raw` 与实车部署日志按索引对照，`torque_output_enabled` 记录该帧的开关状态。
+
+无图形窗口时，可以固定姿态并导出相同格式的 CSV。可用 `--reset-pose pose_leg_bf` 从指定模板启动，再用姿态参数微调。`--steps` 指定继续执行的物理步数，省略时只做一次静态推理。
+
+```bash
+.venv/bin/python -m tools.actor_probe \
+  --checkpoint-path logs/your_experiment/version_0000/model_1000.pt \
+  --cpu --no-vis --rpy 0 -8 0 --height 0.30 \
+  --left-leg -10 0.22 --right-leg 10 0.26 --command 0 0 0.22 \
+  --output /tmp/actor_pose.csv
+```

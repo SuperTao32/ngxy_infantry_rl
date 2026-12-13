@@ -1,0 +1,328 @@
+"""交互摆放轮腿机器人，逐帧检查部署策略的输入和输出。"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from queue import Empty, SimpleQueue
+from time import sleep
+from typing import TYPE_CHECKING
+
+import torch
+
+from src.genesis.config import FRAMEWORK, env_kwargs
+from src.genesis.robust.randomization_config import apply_randomization_arguments
+from src.genesis.tasks.recovery.reset_pose import RESET_POSE_DIR
+from src.genesis.terrains import default_terrain_cfg
+from src.genesis.tools.run_utils import load_run_configs, resolve_checkpoint, resolve_run_dir
+
+if TYPE_CHECKING:
+    from .inference import ActorProbeFrame
+
+NGXY_POSE_DIR = RESET_POSE_DIR / "ngxy_infantry_v1"
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    step: int
+    time_s: float
+    preview: bool
+    pose: dict[str, float]
+    frame: ActorProbeFrame
+    torque_output_enabled: bool = True
+
+    def csv_row(self):
+        row = {
+            "step": self.step, "sim_time_s": self.time_s, "mode": "preview" if self.preview else "step",
+            "torque_output_enabled": self.torque_output_enabled, **self.pose,
+        }
+        for obs in self.frame.observations:
+            key = f"obs_{obs.index:03d}_{obs.name}"
+            row[f"{key}_physical"] = obs.physical
+            row[f"{key}_input"] = obs.input
+        for action in self.frame.actions:
+            key = f"action_{action.index:02d}_{action.name}"
+            row[f"{key}_raw"] = action.raw
+            row[f"{key}_target"] = action.target
+            row[f"{key}_applied"] = action.applied
+        return row
+
+
+class ProbeSession:
+    """仿真线程处理请求，渲染线程读取已发布的 CPU 读数。"""
+
+    def __init__(self, env, probe, pose, record, *, reset_templates, initial_template=None, torque_output_enabled=True):
+        self.env = env
+        self.probe = probe
+        self.pose = pose
+        self.record = record
+        self.reset_templates = reset_templates
+        self.requests = SimpleQueue()
+        self.running = False
+        self.torque_output_enabled = torque_output_enabled
+        self.motor_dof_indices = torch.cat((env.joints_dof_idx, env.wheels_dof_idx))
+        self.zero_motor_torque = env.joint_pos.new_zeros((env.num_envs, self.motor_dof_indices.numel()))
+        self.steps = 0
+        self.error = ""
+        self.visual_dirty = True
+        self.snapshot = None
+        self.reset(initial_template)
+        env.scene.register_pre_step_callback(self._apply_torque_output)
+
+    def reset(self, template=None):
+        self.pose.reset(self.reset_templates[template] if template is not None else None)
+        self.probe.reset()
+        self.editor_pose = self.pose.read()
+        self.command = tuple(self.env.commands[0, :3].tolist())
+        self.reset_template = template
+        self.running = False
+        self.visual_dirty = True
+
+    def place(self, values):
+        self.pose.apply(values)
+        self.probe.reset()
+        self.editor_pose = {**self.editor_pose, **values}
+        self.visual_dirty = True
+
+    def set_command(self, command):
+        values = self.env.commands.new_tensor(command)
+        if not values.isfinite().all():
+            raise ValueError("Commands must be finite in the simulator's numeric range.")
+        self.env.commands[0, :3] = values
+        self.env._update_observations()
+        self.command = tuple(command)
+
+    def _apply_torque_output(self):
+        if not self.torque_output_enabled:
+            # env.step 已设置电机的位置和速度目标，在物理子步前切到零力矩控制。
+            self.env.robot.control_dofs_force(self.zero_motor_torque, self.motor_dof_indices)
+        return False
+
+    def sample(self, *, advance):
+        pose = self.pose.read()
+        actions, frame = self.probe.sample(advance=advance)
+        step = self.steps
+        if advance:
+            _, _, dones, _ = self.env.step(actions)
+            if self.torque_output_enabled:
+                frame = self.probe.read_applied(frame)
+            self.probe.reset(dones)
+            self.steps += 1
+        snapshot = Snapshot(step, step * self.env.dt, not advance, pose, frame, torque_output_enabled=self.torque_output_enabled)
+        self.snapshot = snapshot
+        self.record(snapshot)
+
+    def update(self):
+        preview = False
+        single_steps = 0
+        while True:
+            try:
+                request, value = self.requests.get_nowait()
+            except Empty:
+                break
+            try:
+                if request == "reset":
+                    self.reset(value)
+                    self.error = ""
+                    preview = True
+                    single_steps = 0
+                elif request == "run":
+                    self.running = value
+                    if not value:
+                        self.editor_pose = self.pose.read()
+                        self.error = ""
+                elif request == "step" and not self.running:
+                    single_steps += 1
+                elif request == "pose" and not self.running:
+                    self.place(value)
+                    self.error = ""
+                    preview = True
+                elif request == "command":
+                    self.set_command(value)
+                    preview = True
+                elif request == "torque_output":
+                    self.torque_output_enabled = value
+                    preview = True
+            except ValueError as exc:
+                self.error = str(exc)
+                if request == "pose":
+                    # 通知面板恢复为最近一次应用成功的数值。
+                    self.editor_pose = self.editor_pose.copy()
+
+        if self.running:
+            self.sample(advance=True)
+        elif single_steps:
+            for _ in range(single_steps):
+                self.sample(advance=True)
+            self.editor_pose = self.pose.read()
+            self.error = ""
+        elif preview:
+            self.sample(advance=False)
+
+
+def parse_args(argv):
+    templates = {path.stem: path for path in sorted(NGXY_POSE_DIR.glob("*.json")) if path.is_file()}
+    parser = argparse.ArgumentParser(
+        prog="python -m tools.actor_probe", description="在 Genesis 中调整车身和双腿姿态，检查 actor 的实际输入和输出。",
+    )
+    parser.add_argument("-e", "--exp-name", default="wheel_leg_infantry")
+    parser.add_argument("--log-root", default="logs")
+    parser.add_argument("--version")
+    checkpoints = parser.add_mutually_exclusive_group()
+    checkpoints.add_argument("--checkpoint", "--ckpt", type=int, help="checkpoint 轮数，默认使用最新一份")
+    checkpoints.add_argument("--checkpoint-path", type=Path, help="直接指定 .pt 文件，同目录需有 cfgs.pkl")
+    parser.add_argument("--cpu", action="store_true", help="使用 CPU 后端")
+    parser.add_argument("--no-vis", action="store_true", help="无窗口运行，默认仅推理一次")
+    parser.add_argument("--steps", type=int, help="启动后执行指定数量的物理步并退出")
+    parser.add_argument(
+        "--torque-output", action=argparse.BooleanOptionalAction, default=True,
+        help="启用腿电机与轮电机力矩输出，默认开启",
+    )
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--reset-pose", choices=tuple(templates), help="启动时使用指定的新车复位模板")
+    parser.add_argument("--rpy", nargs=3, type=float, metavar=("ROLL", "PITCH", "YAW"), help="初始车身姿态，单位为度")
+    parser.add_argument("--height", type=float, help="初始车身高度，单位为米")
+    parser.add_argument("--left-leg", nargs=2, type=float, metavar=("ANGLE_DEG", "LENGTH_M"))
+    parser.add_argument("--right-leg", nargs=2, type=float, metavar=("ANGLE_DEG", "LENGTH_M"))
+    parser.add_argument(
+        "--command", nargs=3, type=float, metavar=("VX", "WZ", "HEIGHT"),
+        help="前进速度 (m/s)、偏航角速度 (rad/s)、高度指令 (m)",
+    )
+    parser.add_argument("--output", type=Path, help="将推理帧写入 CSV")
+    args = parser.parse_args(argv)
+    if args.steps is not None and args.steps < 0:
+        parser.error("--steps 必须大于等于 0")
+    try:
+        checkpoint = args.checkpoint_path
+        if checkpoint is None:
+            run_dir = resolve_run_dir(args.log_root, args.exp_name, args.version, require_checkpoint=True)
+            checkpoint = resolve_checkpoint(run_dir, args.checkpoint)
+        else:
+            checkpoint = checkpoint.expanduser()
+            if not checkpoint.is_file():
+                raise FileNotFoundError(f"找不到 checkpoint {checkpoint}")
+        configs = load_run_configs(checkpoint.parent)
+    except (FileNotFoundError, ValueError) as exc:
+        parser.error(str(exc))
+    framework = configs.get("framework")
+    if framework != FRAMEWORK:
+        parser.error(f"请选择框架为 {FRAMEWORK} 的训练 checkpoint，当前配置为 {framework!r}")
+    if "terrain_cross" not in configs["env_cfg"]:
+        parser.error("保存的环境配置缺少 terrain_cross，无法用当前 Genesis 环境重建该次训练")
+    if Path(configs["env_cfg"].get("robot_mjcf") or "").parent.parent.name != NGXY_POSE_DIR.name:
+        if args.reset_pose is not None:
+            parser.error("--reset-pose 需要使用 ngxy_infantry_v1 车型的 checkpoint")
+        templates = {}
+    return parser, args, checkpoint, configs, templates
+
+
+def main(argv=None):
+    parser, args, checkpoint, configs, templates = parse_args(argv)
+    import genesis as gs
+
+    from src.genesis.policy_runner import PolicyRunner
+    from src.genesis.tools.interactive_env import InteractiveEnv
+
+    from .inference import ActorProbe
+    from .pose import ActorProbePose
+
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    state = (saved.get("infos") or {}).get("infantry_env", {})
+    iteration = int(state.get("iteration", int(saved["iter"]) + 1))
+    del saved
+    configs["env_cfg"]["terrain"] = default_terrain_cfg("plane")
+    configs["env_cfg"]["show_FPS"] = False
+    args.domain_rand = args.sensor_noise = args.wheel_slip = False
+    apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
+    gs.init(backend=gs.cpu if args.cpu else gs.gpu, precision="32", seed=args.seed, logging_level="warning")
+    with ExitStack() as stack:
+        stack.callback(gs.destroy)
+        env = InteractiveEnv(
+            1, **env_kwargs(configs), evaluation=True, initial_training_iteration=iteration,
+            steps_per_iteration=configs["train_cfg"]["num_steps_per_env"], show_viewer=not args.no_vis,
+        )
+        runner = PolicyRunner(env, configs["train_cfg"], None, device=str(gs.device))
+        runner.load(str(checkpoint), load_cfg=dict(actor=True, critic=False, optimizer=False, iteration=False, rnd=False), map_location=str(gs.device))
+        policy = runner.get_inference_policy(device=str(gs.device))
+        stream = None
+        writer = None
+
+        def record(snapshot):
+            nonlocal writer
+            if stream is not None:
+                row = snapshot.csv_row()
+                if writer is None:
+                    writer = csv.DictWriter(stream, fieldnames=tuple(row))
+                    writer.writeheader()
+                writer.writerow(row)
+                stream.flush()
+
+        print(f"[actor_probe] {checkpoint}  /  {env.env_cfg['robot_mjcf']}", flush=True)
+        with torch.inference_mode():
+            values = {}
+            if args.rpy is not None:
+                values.update(zip(("roll_deg", "pitch_deg", "yaw_deg"), args.rpy, strict=True))
+            if args.height is not None:
+                values["height_m"] = args.height
+            for side in ("left", "right"):
+                leg = getattr(args, f"{side}_leg")
+                if leg is not None:
+                    values[f"{side}_leg_angle_deg"], values[f"{side}_leg_length_m"] = leg
+            try:
+                session = ProbeSession(
+                    env, ActorProbe(env, policy), ActorProbePose(env), record,
+                    reset_templates=templates, initial_template=args.reset_pose, torque_output_enabled=args.torque_output,
+                )
+                if values:
+                    session.place(values)
+                if args.command is not None:
+                    session.set_command(args.command)
+            except ValueError as exc:
+                parser.error(str(exc))
+            if args.output:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                stream = stack.enter_context(args.output.open("w", encoding="utf-8", newline=""))
+
+            session.sample(advance=False)
+            if args.no_vis:
+                for _ in range(args.steps or 0):
+                    session.sample(advance=True)
+                if stream is None:
+                    print_frame(session.snapshot)
+                return
+
+            from .panel import attach_panel
+
+            viewer = env.scene.viewer
+            env.focus_viewer()
+            attach_panel(viewer, session)
+            session.running = args.steps is not None and args.steps > 0
+            while viewer.is_alive() and (args.steps is None or session.steps < args.steps):
+                session.update()
+                if not session.running:
+                    viewer.update(force=session.visual_dirty)
+                    sleep(0.01)
+                session.visual_dirty = False
+
+
+def print_frame(snapshot):
+    from tabulate import tabulate
+
+    mode = "preview" if snapshot.preview else "step"
+    print(f"[actor_probe] {mode} {snapshot.step} / {snapshot.time_s:.3f} s")
+    print(f"Motor torque output: {'on' if snapshot.torque_output_enabled else 'off'}")
+    print(tabulate(
+        ((row.index, row.name, row.unit, row.physical, row.input) for row in snapshot.frame.observations),
+        headers=("Index", "Observation", "Unit", "Physical", "Input"), floatfmt=".8g",
+    ))
+    print(tabulate(
+        ((row.index, row.name, row.unit, row.raw, row.target, row.applied) for row in snapshot.frame.actions),
+        headers=("Index", "Motor", "Target unit", "Raw", "Target", "Applied"), floatfmt=".8g",
+    ))
+
+
+if __name__ == "__main__":
+    main()
