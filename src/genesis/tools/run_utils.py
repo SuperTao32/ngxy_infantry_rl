@@ -62,7 +62,7 @@ def add_resume_arguments(parser: Any) -> None:
     parser.add_argument(    
         "--resume-config",
         choices=("saved", "current"),
-        default="saved",
+        default="current",
         help="use the source run's saved config (default) or the task's current config",
     )
 

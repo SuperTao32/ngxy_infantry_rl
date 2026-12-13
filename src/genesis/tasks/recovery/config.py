@@ -5,17 +5,17 @@ from .reset_pose import load_reset_pose_pool
 # 相对 tasks/recovery/reset_pos/ 的显式清单，可改成单个文件或绝对路径。
 RESET_POSE_FILES = (
     "pose_leg_bb.json",
-    "pose_leg_bf.json",
-    "pose_leg_fb.json",
-    "pose_leg_ff.json",
+    # "pose_leg_bf.json",
+    # "pose_leg_fb.json",
+    # "pose_leg_ff.json",
     # "pose_pitch90.json",
     # "pose_pitch-90.json",
 )
 NGXY_RESET_POSE_FILES = (
     "ngxy_infantry_v1/pose_leg_bb.json",
-    "ngxy_infantry_v1/pose_leg_bf.json",
-    "ngxy_infantry_v1/pose_leg_fb.json",
-    "ngxy_infantry_v1/pose_leg_ff.json",
+    # "ngxy_infantry_v1/pose_leg_bf.json",
+    # "ngxy_infantry_v1/pose_leg_fb.json",
+    # "ngxy_infantry_v1/pose_leg_ff.json",
 )
 
 
@@ -46,17 +46,19 @@ def get_cfg(*, standing_height_m=0.22, pose_sources=None):
             "height": -10.0,
             "balance": -50.0,
             "leg_angle": 1.0,
-            "speed": 50.0,
+            "speed": 10.0,
             # "stand_up_wheel_push": 0.0,
             # "wheel_ground_distance": 0.0,
             "tracking_lin_vel": -2.0,
             "tracking_ang_vel": -3.0,
-            "leg_action_rate": -1.0,
-            "wheel_action_rate": -10.0,
+            "leg_action_rate": -5.0,
+            "wheel_action_rate": -20.0,
             "leg_symmetry": -5.0,
             "wheel_airborne": -5.0,
+            "airborne_wheel_vel": -0.001,
             "base_contact": -10.0,
             "joint_vel": -0.05,
+            "torque_limits": -0.1,
             "success": 50.0,
             "failure": -50.0,
         },

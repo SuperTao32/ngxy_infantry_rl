@@ -44,8 +44,8 @@ class JumpRewards(RewardBuffer):
         return self.buffers.landing_airborne_gate
 
     def _reward_airborne_wheel_vel(self):
-        """逐轮惩罚实际离地后的关节角速度平方，接地轮不参与。"""
-        return torch.where(self.buffers.wheel_airborne, self.env.wheel_vel.square(), 0.0).sum(dim=1)
+        """跳跃按轮地接触和轮底净空判定离地。"""
+        return self.env._reward_airborne_wheel_vel(self.buffers.wheel_airborne)
 
     def _reward_tracking_lin_vel(self):
         """全程跟踪指令前向速度。"""

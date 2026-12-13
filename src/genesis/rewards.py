@@ -68,6 +68,14 @@ class LocomotionRewards:
     def _reward_joint_vel(self):
         return torch.sum(torch.square(self.joint_vel), dim=1)
 
+    def _reward_torque_limits(self):
+        """按各电机控制力矩超过软阈值的幅度平方累计。"""
+        motor_torque = self.robot.get_dofs_control_force(self.motor_dof_idx)
+        joint_torque, wheel_torque = motor_torque.split((self.num_joints, self.num_wheels), dim=-1)
+        joint_excess = (joint_torque.abs() - 20.0).clamp_min(0.0)
+        wheel_excess = (wheel_torque.abs() - 1.0).clamp_min(0.0)
+        return joint_excess.square().sum(dim=-1) + wheel_excess.square().sum(dim=-1)
+
     def _reward_leg_action_rate(self):
         """惩罚相邻控制拍的腿部动作变化，抑制逐拍反向振荡。"""
         delta = self.actions[:, :self.num_joints] - self.last_actions[:, :self.num_joints]
@@ -81,6 +89,12 @@ class LocomotionRewards:
     def _reward_wheel_airborne(self):
         """按未接触地面的轮子数量惩罚离地：双轮接触为 0，单轮/双轮离地为 1/2。"""
         return torch.sum(1.0 - self.wheel_contact, dim=1)
+
+    def _reward_airborne_wheel_vel(self, airborne=None):
+        """逐轮累计离地时实际角速度的平方。"""
+        if airborne is None:
+            airborne = self.wheel_contact <= 0.5
+        return torch.where(airborne, self.wheel_vel.square(), 0.0).sum(dim=1)
 
     def _reward_base_contact(self):
         """基座或任一腿部 link 碰撞时逐拍惩罚，多 link 同时接触只计一次。"""
