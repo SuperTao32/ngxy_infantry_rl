@@ -58,7 +58,7 @@ def get_cfg(*, standing_height_m=0.22, pose_sources=None):
             "airborne_wheel_vel": -0.001,
             "base_contact": -10.0,
             "joint_vel": -0.05,
-            "torque_limits": -0.1,
+            "leg_torque_limits": -0.1,
             "success": 50.0,
             "failure": -50.0,
         },

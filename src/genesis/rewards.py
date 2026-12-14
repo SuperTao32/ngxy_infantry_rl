@@ -68,13 +68,10 @@ class LocomotionRewards:
     def _reward_joint_vel(self):
         return torch.sum(torch.square(self.joint_vel), dim=1)
 
-    def _reward_torque_limits(self):
-        """按各电机控制力矩超过软阈值的幅度平方累计。"""
-        motor_torque = self.robot.get_dofs_control_force(self.motor_dof_idx)
-        joint_torque, wheel_torque = motor_torque.split((self.num_joints, self.num_wheels), dim=-1)
-        joint_excess = (joint_torque.abs() - 20.0).clamp_min(0.0)
-        wheel_excess = (wheel_torque.abs() - 1.0).clamp_min(0.0)
-        return joint_excess.square().sum(dim=-1) + wheel_excess.square().sum(dim=-1)
+    def _reward_leg_torque_limits(self):
+        """对各腿电机的 20 N·m 力矩超限量做平方求和。"""
+        leg_torque = self.robot.get_dofs_control_force(self.joints_dof_idx)
+        return (leg_torque.abs() - 20.0).clamp_min(0.0).square().sum(dim=-1)
 
     def _reward_leg_action_rate(self):
         """惩罚相邻控制拍的腿部动作变化，抑制逐拍反向振荡。"""

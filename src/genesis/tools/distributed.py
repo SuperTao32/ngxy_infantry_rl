@@ -10,6 +10,28 @@ import torch
 import torch.distributed as dist
 
 
+def _stop_when_torchrun_exits():
+    """On Linux, release the worker's GPU even if torchrun is killed mid-shutdown."""
+    if sys.platform != "linux" or "TORCHELASTIC_RUN_ID" not in os.environ:
+        return
+
+    import ctypes
+
+    parent = os.getppid()
+    if parent == 1:
+        raise SystemExit("torchrun exited before the training worker started")
+    # A Python handler cannot terminate a worker stuck inside native CUDA code.
+    pr_set_pdeathsig = 1
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    prctl.argtypes = (ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong)
+    if prctl(pr_set_pdeathsig, signal.SIGKILL, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    # The parent can exit between getppid() and prctl().
+    if os.getppid() != parent:
+        raise SystemExit("torchrun exited before the training worker started")
+
+
 def launch_training(num_gpus, argv, *, cpu=False):
     """Replace the CLI with torchrun; existing workers continue inline."""
     world_size = int(os.getenv("WORLD_SIZE", "1"))
@@ -100,24 +122,32 @@ def training_workers():
     if len(set(devices[:workers.world_size])) != workers.world_size:
         raise ValueError("Each training worker requires a distinct GPU in CUDA_VISIBLE_DEVICES")
     physical_gpu = devices[workers.local_rank]
+    _stop_when_torchrun_exits()
     # Pin before ANY CUDA calls. Genesis/Quadrants use the physical device ID;
     # PyTorch and the runner address the sole visible device as cuda:0.
     os.environ["CUDA_VISIBLE_DEVICES"] = physical_gpu
     os.environ["QD_VISIBLE_DEVICE"] = physical_gpu
-    if torch.cuda.device_count() != 1:
-        raise ValueError(f"GPU {physical_gpu} is unavailable to training worker {workers.rank}")
-    torch.cuda.set_device(0)
-    dist.init_process_group(backend="nccl", device_id=torch.device("cuda", 0))
-    # torchrun terminates workers with SIGTERM on interruption or peer failure.
-    # Let Python unwind the training/Genesis contexts instead of exiting directly.
-    def terminate(signum, frame):
-        raise SystemExit(128 + signum)
+    stopping = False
 
-    previous_terminate = signal.signal(signal.SIGTERM, terminate)
+    def terminate(signum, frame):
+        nonlocal stopping
+        # torchrun may forward another signal while NCCL or Genesis is closing.
+        if not stopping:
+            stopping = True
+            raise SystemExit(128 + signum)
+
+    previous_handlers = {}
     try:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous_handlers[signum] = signal.signal(signum, terminate)
+        if torch.cuda.device_count() != 1:
+            raise ValueError(f"GPU {physical_gpu} is unavailable to training worker {workers.rank}")
+        torch.cuda.set_device(0)
+        dist.init_process_group(backend="nccl", device_id=torch.device("cuda", 0))
         yield workers
     finally:
         try:
             workers.close()
         finally:
-            signal.signal(signal.SIGTERM, previous_terminate)
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)

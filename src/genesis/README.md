@@ -314,7 +314,7 @@ TensorBoard 的 `terrain_cross/<地形>/...` 记录该地形所有难度的汇�
 仅比例变化时只影响后续 reset，当前各类环境数量会随回合结束逐步接近目标比例；类型变化时重建并统一 reset。
 在课程中启用新地形前，必须先将其加入 `env_cfg.terrain.tiles`；仅设置 `terrain_weights` 不会创建地形。
 启动时检查所有已启用课程阶段，正权重类型缺少 tile 时会报出阶段名、轮次和缺失类型；运行时设置权重也会校验。
-修改配置后续训需使用 `--resume-config current`，否则仍读取原运行保存的配置。
+`--resume` 默认使用当前配置（`--resume-config current`）；使用 `--resume-config saved` 可选择原运行保存的配置。
 续训按保存轮次恢复阶段占比，单地形 eval 保持 `--terrain` 指定地形。
 TensorBoard 的 `terrain_sampling/<地形>/probability` 记录当前目标比例。
 
