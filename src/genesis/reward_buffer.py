@@ -3,6 +3,16 @@
 import torch
 
 
+def migrate_reward_scales(scales):
+    """将旧的合并力矩权重用于腿电机惩罚。"""
+    if "torque_limits" not in scales:
+        return scales
+    migrated = dict(scales)
+    legacy_scale = migrated.pop("torque_limits")
+    migrated.setdefault("leg_torque_limits", legacy_scale)
+    return migrated
+
+
 class RewardBuffer:
     def __init__(self, num_envs, device, dt, resolve, scales, *, event_rewards=()):
         self.dt = dt
@@ -15,7 +25,7 @@ class RewardBuffer:
         self.set_scales(scales)
 
     def set_scales(self, scales):
-        for name, scale in scales.items():
+        for name, scale in migrate_reward_scales(scales).items():
             scale = torch.as_tensor(scale, dtype=self.value.dtype, device=self.value.device)
             self.functions[name] = self.resolve(name)
             self.scales[name] = float(scale) if scale.ndim == 0 else scale

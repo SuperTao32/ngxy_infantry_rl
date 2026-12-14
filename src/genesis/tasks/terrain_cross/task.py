@@ -9,6 +9,7 @@ from .buffers import TerrainCrossBuffers
 from .rewards import TerrainCrossRewards
 from .reset_sampling import TerrainResetSampler
 from ..metrics import TaskMetrics
+from ...reward_buffer import migrate_reward_scales
 from ...utils.tensor_utils import as_range_tensors, sample_uniform
 from ...utils.tracking_gate import DEFAULT_TRACKING_GATE_CFG, merge_tracking_gate_config
 
@@ -16,7 +17,7 @@ from ...utils.tracking_gate import DEFAULT_TRACKING_GATE_CFG, merge_tracking_gat
 class TerrainCross:
     def __init__(self, env, config):
         self.env, self.config = env, deepcopy(config)
-        self.config.setdefault("standing_reward_scales", {})
+        self.config["standing_reward_scales"] = migrate_reward_scales(self.config.get("standing_reward_scales", {}))
         self.names = tuple(dict.fromkeys(name for name in env.terrain.tile_types if name != "plane"))
         goals = []
         errors = []
@@ -202,7 +203,8 @@ class TerrainCross:
         return result
 
     def apply_curriculum(self, values):
-        self.config["standing_reward_scales"].update(deepcopy(values.get("standing_reward_scales", {})))
+        standing_scales = migrate_reward_scales(values.get("standing_reward_scales", {}))
+        self.config["standing_reward_scales"].update(deepcopy(standing_scales))
         for name, options in values.get("terrains", {}).items():
             for section, overrides in options.items():
                 self.config["terrains"][name][section].update(deepcopy(overrides))
@@ -229,7 +231,7 @@ class TerrainCross:
 
     def load_state_dict(self, state):
         if "standing_reward_scales" in state:
-            self.config["standing_reward_scales"] = deepcopy(state["standing_reward_scales"])
+            self.config["standing_reward_scales"] = deepcopy(migrate_reward_scales(state["standing_reward_scales"]))
         for name, rewards in self.rewards.items():
             if name in state:
                 rewards.load_state_dict(state[name])

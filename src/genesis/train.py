@@ -51,8 +51,10 @@ def main(argv=None):
         args.load_weight = args.load_weight.expanduser().resolve()
         if not args.load_weight.is_file():
             parser.error(f"Checkpoint does not exist: {args.load_weight}")
-    if args.resume is None and (args.checkpoint is not None or args.resume_config != "saved"):
+    if args.resume is None and (args.checkpoint is not None or args.resume_config is not None):
         parser.error("--checkpoint and --resume-config require --resume")
+    if args.resume is not None and args.resume_config is None:
+        args.resume_config = "current"
     try:
         if launch_training(args.num_gpus, argv, cpu=args.cpu):
             return

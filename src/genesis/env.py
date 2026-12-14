@@ -343,7 +343,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.springs_dof_idx = self._joint_dof_indices(self.spring_names)
         self.gas_spring_extension_sign = self.init_base_pos.new_tensor(gas_spring_extension_signs(self.robot, self.spring_names))
         self.wheels_dof_idx = self._joint_dof_indices(wheel_names)
-        self.motor_dof_idx = torch.cat((self.joints_dof_idx, self.wheels_dof_idx))
         controlled_names = set((*joint_names, *wheel_names, *self.spring_names))
         self.passive_joint_names = tuple(
             joint.name for joint in self.robot.joints if joint.type == gs.JOINT_TYPE.REVOLUTE and joint.name not in controlled_names
