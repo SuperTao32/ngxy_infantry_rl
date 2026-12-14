@@ -25,6 +25,8 @@ class ActionRow:
     target: float
     applied: float | None
     unit: str
+    feedback: float
+    velocity: float
 
 
 @dataclass(frozen=True)
@@ -126,9 +128,14 @@ class ActorProbe:
         joint_targets = joint_actions * env.env_cfg["joint_pos_scale"] + env.default_joint_pos
         joint_targets = env._constrain_joint_targets(env.domain_rand.offset_joint_targets(joint_targets))
         wheel_targets = wheel_actions * env.env_cfg["wheel_vel_scale"]
-        raw, targets = torch.cat((actions, torch.cat((joint_targets, wheel_targets), dim=-1)), dim=0).cpu().tolist()
+        targets = torch.cat((joint_targets, wheel_targets), dim=-1)
+        feedback = torch.cat((env.measured_joint_pos, env.measured_wheel_vel), dim=-1)
+        velocities = torch.cat((env.measured_joint_vel, env.measured_wheel_vel), dim=-1)
+        raw, targets, feedback, velocities = torch.cat((actions, targets, feedback, velocities), dim=0).cpu().tolist()
         units = ("rad",) * len(self.joint_names) + ("rad/s",) * len(self.wheel_names)
         return tuple(
-            ActionRow(index, name, action, target, None, unit)
-            for index, (name, unit, action, target) in enumerate(zip(self.action_names, units, raw, targets, strict=True))
+            ActionRow(index, name, action, target, None, unit, measured, velocity)
+            for index, (name, unit, action, target, measured, velocity) in enumerate(
+                zip(self.action_names, units, raw, targets, feedback, velocities, strict=True)
+            )
         )

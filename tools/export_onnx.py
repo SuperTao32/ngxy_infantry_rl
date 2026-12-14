@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 from tensordict import TensorDict
 
@@ -367,23 +368,46 @@ def verify_onnx(
             f"实际 inputs={actual_inputs}, outputs={actual_outputs}"
         )
 
-    previous_outputs = None
-    for name, case in references.items():
-        values = [value.numpy() for value in case.inputs]
-        if case.carry_state:
-            if previous_outputs is None:
-                raise RuntimeError("连续校验缺少上一时刻的 ONNX 隐状态")
-            values[1:] = previous_outputs[1:]
-        results = session.run(output_names, dict(zip(input_names, values, strict=True)))
-        for output_name, result, expected in zip(output_names, results, case.outputs, strict=True):
+    atol = 1e-5
+
+    def compare_outputs(
+        name: str,
+        results: list[np.ndarray],
+        expected_outputs: tuple[torch.Tensor, ...],
+        *,
+        state_atol: float = atol,
+    ) -> None:
+        for index, (output_name, result, expected) in enumerate(
+            zip(output_names, results, expected_outputs, strict=True)
+        ):
             actual = torch.from_numpy(result)
-            # 动作和所有隐状态都须满足容差。
-            torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
+            torch.testing.assert_close(
+                actual,
+                expected,
+                rtol=1e-4,
+                atol=atol if index == 0 else state_atol,
+                msg=lambda message: f"[verify] onnx {name} {output_name}\n{message}",
+            )
             max_diff = (actual - expected).abs().max().item()
             print(
                 f"[verify] onnx  {name:7s} {output_name:7s}: "
                 f"shape={tuple(actual.shape)}, max|diff|={max_diff:.3e}"
             )
+
+    previous_outputs = None
+    for name, case in references.items():
+        values = [value.numpy() for value in case.inputs]
+        feed = dict(zip(input_names, values, strict=True))
+        results = session.run(output_names, feed)
+        compare_outputs(name, results, case.outputs)
+
+        if case.carry_state:
+            if previous_outputs is None:
+                raise RuntimeError("连续校验缺少上一时刻的 ONNX 隐状态")
+            feed.update(zip(input_names[1:], previous_outputs[1:], strict=True))
+            results = session.run(output_names, feed)
+            # 各自回传隐状态会累积浮点误差，给状态输出预留更大的绝对容差。
+            compare_outputs(f"{name}/rollout", results, case.outputs, state_atol=5e-5)
         previous_outputs = results
 
     print("[verify] PyTorch 与 ONNX 数值一致。")

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+from collections import deque
 from contextlib import ExitStack
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 from queue import Empty, SimpleQueue
+from threading import Lock
 from time import sleep
 from typing import TYPE_CHECKING
 
@@ -54,6 +57,8 @@ class Snapshot:
 class ProbeSession:
     """仿真线程处理请求，渲染线程读取已发布的 CPU 读数。"""
 
+    plot_window_s = 5.0
+
     def __init__(self, env, probe, pose, record, *, reset_templates, initial_template=None, torque_output_enabled=True):
         self.env = env
         self.probe = probe
@@ -69,8 +74,11 @@ class ProbeSession:
         self.error = ""
         self.visual_dirty = True
         self.snapshot = None
+        self._step_torques = None
+        self._plot_lock = Lock()
+        self._plot_history = deque(maxlen=ceil(self.plot_window_s / env.dt) + 1)
         self.reset(initial_template)
-        env.scene.register_pre_step_callback(self._apply_torque_output)
+        env.scene.register_pre_step_callback(self._sample_motor_torques)
 
     def reset(self, template=None):
         self.pose.reset(self.reset_templates[template] if template is not None else None)
@@ -80,12 +88,16 @@ class ProbeSession:
         self.reset_template = template
         self.running = False
         self.visual_dirty = True
+        with self._plot_lock:
+            self._plot_history.clear()
 
     def place(self, values):
         self.pose.apply(values)
         self.probe.reset()
         self.editor_pose = {**self.editor_pose, **values}
         self.visual_dirty = True
+        with self._plot_lock:
+            self._plot_history.clear()
 
     def set_command(self, command):
         values = self.env.commands.new_tensor(command)
@@ -95,25 +107,40 @@ class ProbeSession:
         self.env._update_observations()
         self.command = tuple(command)
 
-    def _apply_torque_output(self):
+    def _sample_motor_torques(self):
         if not self.torque_output_enabled:
             # env.step 已设置电机的位置和速度目标，在物理子步前切到零力矩控制。
             self.env.robot.control_dofs_force(self.zero_motor_torque, self.motor_dof_indices)
+        # 控制力矩查询以当前状态计算输出，在第一个物理子步前与本帧速度对齐。
+        self._step_torques = self.env.robot.get_dofs_control_force(self.motor_dof_indices)
         return False
 
     def sample(self, *, advance):
         pose = self.pose.read()
         actions, frame = self.probe.sample(advance=advance)
         step = self.steps
+        torques = None
         if advance:
+            self._step_torques = None
             _, _, dones, _ = self.env.step(actions)
+            if self._step_torques is not None:
+                torques = tuple(self._step_torques[0].cpu().tolist())
             if self.torque_output_enabled:
                 frame = self.probe.read_applied(frame)
             self.probe.reset(dones)
             self.steps += 1
         snapshot = Snapshot(step, step * self.env.dt, not advance, pose, frame, torque_output_enabled=self.torque_output_enabled)
         self.snapshot = snapshot
+        with self._plot_lock:
+            # 暂停时的预览和随后执行的同一拍共用时间戳。
+            if self._plot_history and self._plot_history[-1][0] == snapshot.time_s:
+                self._plot_history.pop()
+            self._plot_history.append((snapshot.time_s, frame.actions, torques))
         self.record(snapshot)
+
+    def plot_samples(self):
+        with self._plot_lock:
+            return tuple(self._plot_history)
 
     def update(self):
         preview = False

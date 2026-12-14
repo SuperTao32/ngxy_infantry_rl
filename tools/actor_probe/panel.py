@@ -4,7 +4,9 @@ import csv
 from io import StringIO
 from math import radians, tan
 
+import numpy as np
 from genesis.ext.pyrender.overlay.plugin import ImGuiOverlayPlugin
+from imgui_bundle import implot
 
 from .pose import RPY_FIELDS
 
@@ -25,6 +27,7 @@ POSE_CONTROLS = (
 )
 
 COMMAND_CONTROLS = (("Vx (m/s)", 0.01), ("Wz (rad/s)", 0.01), ("Height (m)", 0.001))
+PLOT_SIGNALS = ("Target / Feedback", "Velocity", "Motor torque")
 
 
 def _number(value):
@@ -73,6 +76,22 @@ class ProbeOverlay(ImGuiOverlayPlugin):
         self.reset_options = (None, *session.reset_templates)
         self.reset_labels = ("Default pose", *session.reset_templates)
         self.reset_index = self.reset_options.index(session.reset_template)
+        env = session.env
+        self.plot_groups = (
+            ("Left leg", (env.leg_front_joint_indices[0], env.leg_rear_joint_indices[0])),
+            ("Right leg", (env.leg_front_joint_indices[1], env.leg_rear_joint_indices[1])),
+            ("Left wheel", (env.num_joints,)),
+            ("Right wheel", (env.num_joints + 1,)),
+        )
+        self.plot_enabled = dict.fromkeys((label for label, _ in self.plot_groups), True)
+        self.plot_signal_index = 0
+        self._plot_ctx = None
+
+    def on_close(self):
+        if self._plot_ctx is not None:
+            implot.destroy_context(self._plot_ctx)
+            self._plot_ctx = None
+        super().on_close()
 
     def _render_control_panel(self):
         imgui = self._imgui
@@ -110,28 +129,27 @@ class ProbeOverlay(ImGuiOverlayPlugin):
                 writer.writerow(row)
                 imgui.set_clipboard_text(buffer.getvalue())
 
-            imgui.separator_text("Pose")
-            if session.reset_templates:
-                imgui.set_next_item_width(155.0)
-                _, self.reset_index = imgui.combo("##reset_pose", self.reset_index, self.reset_labels)
-                imgui.same_line()
-            if imgui.button("Reset pose"):
-                session.requests.put(("reset", self.reset_options[self.reset_index]))
-            self._draw_pose(imgui, running)
-            if session.error:
-                imgui.text_wrapped(session.error)
             imgui.separator_text("Commands")
             self._draw_command(imgui)
             changed, enabled = imgui.checkbox("Motor torque output", session.torque_output_enabled)
             if changed:
                 session.requests.put(("torque_output", enabled))
+            if session.error:
+                imgui.text_wrapped(session.error)
 
             mode = "Preview" if snapshot.preview else "Step"
             imgui.separator_text(f"{mode} {snapshot.step}  /  {snapshot.time_s:.3f} s")
-            self._draw_actor(imgui, snapshot.frame)
+            self._draw_actor(imgui, snapshot.frame, running)
         imgui.end()
 
     def _draw_pose(self, imgui, running):
+        imgui.separator_text("Pose")
+        if self.session.reset_templates:
+            imgui.set_next_item_width(155.0)
+            _, self.reset_index = imgui.combo("##reset_pose", self.reset_index, self.reset_labels)
+            imgui.same_line()
+        if imgui.button("Reset pose"):
+            self.session.requests.put(("reset", self.reset_options[self.reset_index]))
         imgui.begin_disabled(running)
         changes = {}
         if imgui.begin_table("pose_controls", 2, imgui.TableFlags_.sizing_stretch_same):
@@ -165,9 +183,10 @@ class ProbeOverlay(ImGuiOverlayPlugin):
         if changed:
             self.session.requests.put(("command", tuple(self.command_draft)))
 
-    def _draw_actor(self, imgui, frame):
+    def _draw_actor(self, imgui, frame, running):
         if imgui.begin_tab_bar("actor_io"):
             if imgui.begin_tab_item(f"Input ({len(frame.observations)})")[0]:
+                self._draw_pose(imgui, running)
                 _draw_table(
                     imgui, "obs", ("#", "Observation / unit", "Physical", "Input"),
                     (
@@ -178,6 +197,7 @@ class ProbeOverlay(ImGuiOverlayPlugin):
                 )
                 imgui.end_tab_item()
             if imgui.begin_tab_item(f"Output ({len(frame.actions)})")[0]:
+                self._draw_pose(imgui, running)
                 _draw_table(
                     imgui, "actions", ("#", "Motor / target unit", "Raw", "Target", "Applied"),
                     (
@@ -186,7 +206,62 @@ class ProbeOverlay(ImGuiOverlayPlugin):
                     ),
                 )
                 imgui.end_tab_item()
+            if imgui.begin_tab_item("Plots")[0]:
+                self._draw_plots(imgui)
+                imgui.end_tab_item()
             imgui.end_tab_bar()
+
+    def _draw_plots(self, imgui):
+        imgui.set_next_item_width(175.0)
+        _, self.plot_signal_index = imgui.combo("Signal", self.plot_signal_index, PLOT_SIGNALS)
+        signal = PLOT_SIGNALS[self.plot_signal_index]
+        motors = []
+        for index, (label, indices) in enumerate(self.plot_groups):
+            if index % 2:
+                imgui.same_line()
+            _, self.plot_enabled[label] = imgui.checkbox(label, self.plot_enabled[label])
+            if self.plot_enabled[label]:
+                motors.extend(indices)
+        if not motors:
+            imgui.text_disabled("Select a leg or wheel to plot.")
+            return
+        samples = self.session.plot_samples()
+        if signal == "Motor torque":
+            samples = tuple(sample for sample in samples if sample[2] is not None)
+            if not samples:
+                imgui.text_disabled("Run or step to sample motor torque.")
+        if not samples:
+            return
+        if self._plot_ctx is None:
+            self._plot_ctx = implot.create_context()
+        implot.set_current_context(self._plot_ctx)
+
+        times, frames, torques = zip(*samples)
+        times = np.asarray(times)
+        start = max(0.0, times[-1] - self.session.plot_window_s)
+        draw_series = implot.plot_line if len(times) > 1 else implot.plot_scatter
+        available = imgui.get_content_region_avail()
+        columns = min(len(motors), 2) if available.x >= 420 else 1
+        visible = imgui.begin_child("plot_history", (0, max(180.0, available.y)))
+        if visible and imgui.begin_table("motor_plots", columns, imgui.TableFlags_.sizing_stretch_same):
+            for index in motors:
+                imgui.table_next_column()
+                row = frames[-1][index]
+                title = row.name.removesuffix("_joint").replace("_", " ").capitalize()
+                unit = {"Velocity": "rad/s", "Motor torque": "N·m"}.get(signal, row.unit)
+                if implot.begin_plot(f"{title}##motor_{index}_{self.plot_signal_index}", (-1, 170)):
+                    implot.setup_axes("Simulation time (s)", unit, implot.AxisFlags_.lock, implot.AxisFlags_.auto_fit)
+                    implot.setup_axis_limits(implot.ImAxis_.x1, start, start + self.session.plot_window_s, implot.Cond_.always)
+                    if signal == "Velocity":
+                        draw_series("Velocity", times, np.asarray([frame[index].velocity for frame in frames]))
+                    elif signal == "Motor torque":
+                        draw_series("Torque", times, np.asarray([sample[index] for sample in torques]))
+                    else:
+                        draw_series("Target", times, np.asarray([frame[index].target for frame in frames]))
+                        draw_series("Feedback", times, np.asarray([frame[index].feedback for frame in frames]))
+                    implot.end_plot()
+            imgui.end_table()
+        imgui.end_child()
 
 
 def attach_panel(viewer, session):

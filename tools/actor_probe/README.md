@@ -10,12 +10,14 @@
 
 也可以用 `-e 实验名 --version 版本号 --checkpoint 轮次` 选择 checkpoint，使用 `--cpu` 可在 CPU 上运行。
 
-- 窗口启动时暂停。拖动 `Pose` 中的数值，或按 `Ctrl` 点击后输入精确值。车身角度为世界系 RPY，`Base Z` 是机身原点到平地的高度。左右腿各用训练中的虚拟腿长和摆角定位。摆放后速度、动作历史和 GRU/LSTM 记忆归零，立即显示该姿态下的推理结果。
+- 窗口启动时暂停。可在 `Input` 或 `Output` 页拖动 `Pose` 中的数值，或按 `Ctrl` 点击后输入精确值。车身角度为世界系 RPY，`Base Z` 是机身原点到平地的高度。左右腿各用训练中的虚拟腿长和摆角定位。摆放后速度、动作历史和 GRU/LSTM 记忆归零，立即显示该姿态下的推理结果。
 - 新车型可在 `Pose` 中选 `Default pose` 或 [复位目录](../../src/genesis/tasks/recovery/reset_pos/ngxy_infantry_v1) 里的 `pose_leg_*` 模板，再点 `Reset pose`。模板按完整关节姿态复位，并使用训练中的离地校正。复位后暂停并清空策略记忆。
 - `Commands` 可输入当前前进速度、偏航角速度和目标高度。`Step` 执行一个控制周期，`Run` 连续执行。每帧的姿态和观测对应本次推理开始时刻。
 - `Motor torque output` 默认开启。取消勾选后，从下一控制步起，四个腿电机和两个轮电机同时切到零力矩控制，actor 继续推理。开关在姿态复位后保留，也可用 `--no-torque-output` 从关闭状态启动。
 - `Input` 按从 0 开始的部署输入索引显示。IMU、关节速度、轮速、腿长及指令采用原单位，归一化由策略网络内部执行。关节位置的 `Physical` 是绝对关节角，`Input` 是相对默认关节角的偏差，单位均为 rad。启用 ToF 时，`Input` 沿用各传感器的参考距离处理。
 - `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是物理步实际下发的位置或速度目标，包含 checkpoint 的动作延迟设置。暂停预览或关闭力矩输出时，`Applied` 留空。
+- `Plots` 实时显示最近 5 秒的仿真数据。可分别勾选左腿、右腿、左轮和右轮，也可点击各图的图例来隐藏 `Target` 或 `Feedback`。目标与 `Output` 的 `Target` 一致，反馈来自同一推理帧的测量值。每条腿显示前后两个电机的绝对关节角（rad），左右轮分别显示角速度（rad/s）。暂停时历史停止滚动，单步仍会更新曲线。重置或手动摆放姿态会清空曲线并显示新的预览点。
+- `Plots` 的 `Signal` 下拉框可切换到 `Velocity` 或 `Motor torque`。`Velocity` 显示腿关节和轮子的测量角速度（rad/s）。`Motor torque` 显示第一个物理子步开始前的电机控制力矩（N·m）。力矩需要实际步进才能采集，关闭 `Motor torque output` 后继续步进会记录零力矩。
 - `Copy frame CSV` 复制当前显示的一帧，`--output` 持续记录预览帧和物理步。用 `obs_*_input` 和 `action_*_raw` 与实车部署日志按索引对照，`torque_output_enabled` 记录该帧的开关状态。
 
 无图形窗口时，可以固定姿态并导出相同格式的 CSV。可用 `--reset-pose pose_leg_bf` 从指定模板启动，再用姿态参数微调。`--steps` 指定继续执行的物理步数，省略时只做一次静态推理。
