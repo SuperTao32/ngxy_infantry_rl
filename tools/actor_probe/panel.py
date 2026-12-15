@@ -8,6 +8,7 @@ import numpy as np
 from genesis.ext.pyrender.overlay.plugin import ImGuiOverlayPlugin
 from imgui_bundle import implot
 
+from . import SIMULATION_SWITCHES
 from .inference import IMU_AXES, IMU_UNITS
 from .pose import RPY_FIELDS
 
@@ -143,6 +144,11 @@ class ProbeOverlay(ImGuiOverlayPlugin):
 
             imgui.separator_text("Commands")
             self._draw_command(imgui)
+            imgui.separator_text("Simulation")
+            for name, label in SIMULATION_SWITCHES.items():
+                changed, enabled = imgui.checkbox(label, session.simulation_options[name])
+                if changed:
+                    session.requests.put(("simulation", (name, enabled)))
             changed, enabled = imgui.checkbox("Motor torque output", session.torque_output_enabled)
             if changed:
                 session.requests.put(("torque_output", enabled))

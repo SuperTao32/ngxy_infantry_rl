@@ -30,6 +30,14 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 `simulate_action_latency` 设为 `False` 时，每控制拍直接使用当前动作。旧存档缺少范围且启用该开关时，仍延迟一个控制拍。
 复位时清除所选环境的指令历史和力矩状态。
 
+### 随机观测延迟
+
+`obs_cfg.obs_delay_substeps` 配置 actor 观测延迟的整数范围，含上下界，默认 `[1, 2]`。
+每个环境每个控制周期独立均匀采样，读取对应物理子步的完整观测。默认物理子步为 2 ms，`[1, 2]` 对应 2 或 4 ms，`[1, 1]` 固定为 2 ms。
+训练默认关闭，可将 `obs_cfg.random_delay` 设为 `True`，或使用 `--obs-delay-substeps 1 2` 同时配置范围并开启。
+`--obs-delay` 使用配置范围，`--no-obs-delay` 显式关闭。复位时用新回合的初始观测填充历史，critic 和 `src.genesis.eval` 使用当前拍观测。
+ToF 与配置了后端延迟的 IMU 保留原有采样周期，子步观测采用当时最近发布的读数。
+
 ### 气弹簧
 
 `q` 为 `left_spring2_joint` / `right_spring2_joint` 的滑动位移（m）。

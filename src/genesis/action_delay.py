@@ -4,12 +4,16 @@ import torch
 
 
 def resolve_action_delay_substeps(value):
+    return resolve_delay_substeps(value, "action_delay_substeps")
+
+
+def resolve_delay_substeps(value, key):
     if (
         not isinstance(value, (list, tuple)) or len(value) != 2
         or any(type(step) is not int for step in value)
         or not 0 <= value[0] <= value[1]
     ):
-        raise ValueError("action_delay_substeps must contain two integers with 0 <= min <= max")
+        raise ValueError(f"{key} must contain two integers with 0 <= min <= max")
     return tuple(value)
 
 

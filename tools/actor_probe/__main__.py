@@ -6,7 +6,7 @@ import argparse
 import csv
 from collections import deque
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import ceil
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -16,18 +16,22 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from src.genesis.config import FRAMEWORK, env_kwargs
+from src.genesis.action_delay import add_action_delay_argument, apply_action_delay_argument
+from src.genesis.config import FRAMEWORK, env_kwargs, get_env_cfg
+from src.genesis.observation_delay import add_obs_delay_substeps_argument, apply_obs_delay_substeps_argument
 from src.genesis.robust.randomization_config import apply_randomization_arguments
 from src.genesis.tasks.recovery.reset_pose import RESET_POSE_DIR
 from src.genesis.terrains import default_terrain_cfg
 from src.genesis.tools.run_utils import load_run_configs, resolve_checkpoint, resolve_run_dir
 
+from . import SIMULATION_SWITCHES
 from .inference import IMU_UNITS
 
 if TYPE_CHECKING:
     from .inference import ActionRow, ActorProbeFrame
 
 NGXY_POSE_DIR = RESET_POSE_DIR / "ngxy_infantry_v1"
+TORQUE_TIME_CONSTANTS = ("joint_torque_time_constant_s", "wheel_torque_time_constant_s")
 
 
 @dataclass(frozen=True)
@@ -38,11 +42,12 @@ class Snapshot:
     pose: dict[str, float]
     frame: ActorProbeFrame
     torque_output_enabled: bool = True
+    simulation_options: dict[str, bool] = field(default_factory=dict)
 
     def csv_row(self):
         row = {
             "step": self.step, "sim_time_s": self.time_s, "mode": "preview" if self.preview else "step",
-            "torque_output_enabled": self.torque_output_enabled, **self.pose,
+            "torque_output_enabled": self.torque_output_enabled, **self.simulation_options, **self.pose,
         }
         for obs in self.frame.observations:
             key = f"obs_{obs.index:03d}_{obs.name}"
@@ -69,7 +74,9 @@ class ProbeSession:
 
     plot_window_s = 5.0
 
-    def __init__(self, env, probe, pose, record, *, reset_templates, initial_template=None, torque_output_enabled=True):
+    def __init__(
+        self, env, probe, pose, record, *, reset_templates, initial_template=None, torque_output_enabled=True, simulation_overrides=None,
+    ):
         self.env = env
         self.probe = probe
         self.pose = pose
@@ -87,8 +94,38 @@ class ProbeSession:
         self._step_torques = None
         self._plot_lock = Lock()
         self._plot_history = deque(maxlen=ceil(self.plot_window_s / env.dt) + 1)
+        self._torque_time_constants = {key: float(env.env_cfg.get(key, 0.0)) for key in TORQUE_TIME_CONSTANTS}
+        torque_model_enabled = any(self._torque_time_constants.values())
+        if not torque_model_enabled:
+            defaults = get_env_cfg()
+            self._torque_time_constants = {key: defaults[key] for key in TORQUE_TIME_CONSTANTS}
+        self.simulation_options = {
+            "action_delay": env.env_cfg["simulate_action_latency"],
+            "obs_delay": False,
+            "motor_torque_model": torque_model_enabled,
+        }
+        self.configure_simulation({
+            **self.simulation_options,
+            "obs_delay": env.obs_cfg.get("random_delay", False),
+            **(simulation_overrides or {}),
+        })
         self.reset(initial_template)
-        env.scene.register_pre_step_callback(self._sample_motor_torques)
+
+    def configure_simulation(self, options):
+        previous = self.simulation_options
+        action_changed = previous.get("action_delay") != options["action_delay"]
+        torque_changed = previous.get("motor_torque_model") != options["motor_torque_model"]
+        if action_changed:
+            self.env._configure_action_delay({**self.env.env_cfg, "simulate_action_latency": options["action_delay"]})
+        if action_changed or torque_changed:
+            constants = self._torque_time_constants if options["motor_torque_model"] else dict.fromkeys(TORQUE_TIME_CONSTANTS, 0.0)
+            self.env._configure_torque_response(constants)
+        if torque_changed:
+            self.env.joint_motor_torque.zero_()
+            self.env.wheel_motor_torque.zero_()
+        if previous.get("obs_delay") != options["obs_delay"]:
+            self.env.set_observation_delay_enabled(options["obs_delay"])
+        self.simulation_options = options
 
     def reset(self, template=None):
         self.pose.reset(self.reset_templates[template] if template is not None else None)
@@ -119,11 +156,12 @@ class ProbeSession:
 
     def _sample_motor_torques(self):
         if not self.torque_output_enabled:
-            # env.step 已设置电机的位置和速度目标，在物理子步前切到零力矩控制。
             self.env.robot.control_dofs_force(self.zero_motor_torque, self.motor_dof_indices)
-        # 控制力矩查询以当前状态计算输出，在第一个物理子步前与本帧速度对齐。
-        self._step_torques = self.env.robot.get_dofs_control_force(self.motor_dof_indices)
-        return False
+            self.env.joint_motor_torque.zero_()
+            self.env.wheel_motor_torque.zero_()
+        if self._step_torques is None:
+            # 与本帧速度对齐，每拍只记录第一个物理子步使用的力矩。
+            self._step_torques = self.env.robot.get_dofs_control_force(self.motor_dof_indices)
 
     def sample(self, *, advance):
         pose = self.pose.read()
@@ -132,14 +170,17 @@ class ProbeSession:
         torques = None
         if advance:
             self._step_torques = None
-            _, _, dones, _ = self.env.step(actions)
+            _, _, dones, _ = self.env.step(actions, after_motor_control=self._sample_motor_torques)
             if self._step_torques is not None:
                 torques = tuple(self._step_torques[0].cpu().tolist())
             if self.torque_output_enabled:
                 frame = self.probe.read_applied(frame)
             self.probe.reset(dones)
             self.steps += 1
-        snapshot = Snapshot(step, step * self.env.dt, not advance, pose, frame, torque_output_enabled=self.torque_output_enabled)
+        snapshot = Snapshot(
+            step, step * self.env.dt, not advance, pose, frame,
+            torque_output_enabled=self.torque_output_enabled, simulation_options=self.simulation_options,
+        )
         self.snapshot = snapshot
         imu = {row.name: row.physical for row in frame.observations if row.name.partition(".")[0] in IMU_UNITS}
         with self._plot_lock:
@@ -184,6 +225,10 @@ class ProbeSession:
                 elif request == "torque_output":
                     self.torque_output_enabled = value
                     preview = True
+                elif request == "simulation":
+                    name, enabled = value
+                    self.configure_simulation({**self.simulation_options, name: enabled})
+                    preview = True
             except ValueError as exc:
                 self.error = str(exc)
                 if request == "pose":
@@ -219,6 +264,13 @@ def parse_args(argv):
         "--torque-output", action=argparse.BooleanOptionalAction, default=True,
         help="启用腿电机与轮电机力矩输出，默认开启",
     )
+    for name, label in SIMULATION_SWITCHES.items():
+        parser.add_argument(
+            "--" + name.replace("_", "-"), action=argparse.BooleanOptionalAction, default=None,
+            help=f"覆盖 {label} 开关，默认沿用 checkpoint 配置",
+        )
+    add_action_delay_argument(parser)
+    add_obs_delay_substeps_argument(parser)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--reset-pose", choices=tuple(templates), help="启动时使用指定的新车复位模板")
     parser.add_argument("--rpy", nargs=3, type=float, metavar=("ROLL", "PITCH", "YAW"), help="初始车身姿态，单位为度")
@@ -273,6 +325,8 @@ def main(argv=None):
     del saved
     configs["env_cfg"]["terrain"] = default_terrain_cfg("plane")
     configs["env_cfg"]["show_FPS"] = False
+    apply_action_delay_argument(parser, configs["env_cfg"], args.action_delay_substeps)
+    apply_obs_delay_substeps_argument(parser, configs["obs_cfg"], args.obs_delay_substeps)
     args.domain_rand = args.sensor_noise = args.wheel_slip = False
     apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
     gs.init(backend=gs.cpu if args.cpu else gs.gpu, precision="32", seed=args.seed, logging_level="warning")
@@ -313,6 +367,7 @@ def main(argv=None):
                 session = ProbeSession(
                     env, ActorProbe(env, policy), ActorProbePose(env), record,
                     reset_templates=templates, initial_template=args.reset_pose, torque_output_enabled=args.torque_output,
+                    simulation_overrides={name: getattr(args, name) for name in SIMULATION_SWITCHES if getattr(args, name) is not None},
                 )
                 if values:
                     session.place(values)
@@ -352,6 +407,8 @@ def print_frame(snapshot):
     mode = "preview" if snapshot.preview else "step"
     print(f"[actor_probe] {mode} {snapshot.step} / {snapshot.time_s:.3f} s")
     print(f"Motor torque output: {'on' if snapshot.torque_output_enabled else 'off'}")
+    for name, enabled in snapshot.simulation_options.items():
+        print(f"{SIMULATION_SWITCHES[name]}: {'on' if enabled else 'off'}")
     print(tabulate(
         ((row.index, row.name, row.unit, row.physical, row.input) for row in snapshot.frame.observations),
         headers=("Index", "Observation", "Unit", "Physical", "Input"), floatfmt=".8g",

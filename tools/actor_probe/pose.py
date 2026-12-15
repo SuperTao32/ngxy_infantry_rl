@@ -217,4 +217,7 @@ class ActorProbePose:
                 env.true_tof_distances.copy_(env.tof.read_ground_truth(after_reset=True, refresh_context=False))
                 env.true_tof_history.reset(env.true_tof_distances)
         env.return_to_drive()
+        env_ids = torch.arange(env.num_envs, device=env.device)
+        env._reset_motor_control(env_ids)
+        env._reset_observation_history(env_ids)
         env._update_observations()

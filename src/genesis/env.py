@@ -29,7 +29,9 @@ from assets.robot.gas_spring import (
 
 from .action_delay import SubstepActionDelay
 from .curriculum import CurriculumManager
+from .observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS, ObservationDelay
 from .sensors.base_contact import BaseContactRegions
+from .sensors.substep_imu import read_substep_imu
 from .robust.dynamics_randomization import DynamicsRandomizationManager, MOTOR_NAMES, SPRING_NAMES
 from .robust.randomization_config import normalize_randomization_config
 from .robust.sensor_randomization import SensorRandomizationManager
@@ -119,17 +121,13 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         # 定义训练参数
         self.dt = float(env_cfg.get("control_dt", 0.01))
         self.resample_step = max(1, math.ceil(self.env_cfg["resampling_time_s"] / self.dt))
-        self.simulate_action_latency = env_cfg["simulate_action_latency"]
-        delay_range = env_cfg.get("action_delay_substeps") if self.simulate_action_latency else None
         self.actions = torch.zeros((self.num_envs, self.num_actions), dtype=gs.tc_float, device=self.device)
         self.last_actions = torch.zeros_like(self.actions)
-        self._action_delay = None if delay_range is None else SubstepActionDelay(delay_range, self.actions, self.num_joints)
-        actuator_dt = self.dt if self._action_delay is None else self.dt / PHYSICS_SUBSTEPS
+        self._configure_action_delay(env_cfg)
+        self._configure_torque_response(env_cfg)
         self.max_episode_length = math.ceil(env_cfg["episode_length_s"] / self.dt)
-        self._joint_torque_weight = _torque_response_weight(env_cfg, "joint_torque_time_constant_s", actuator_dt)
-        self._wheel_torque_weight = _torque_response_weight(env_cfg, "wheel_torque_time_constant_s", actuator_dt)
 
-        # IMU配置
+        self._observation_delay = self._make_observation_delay() if not evaluation and obs_cfg.get("random_delay", False) else None
         self.imu_cfg = self.sensor_noise.imu_options(obs_cfg.get("imu", {}))
         self.tof_cfg = resolve_tof_cfg(obs_cfg.get("tof"))
         self.tof_observation_enabled = False
@@ -553,7 +551,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             if sampler is not None:
                 sampler.probability = probability
 
-    def step(self, actions):
+    def step(self, actions, *, after_motor_control=None):
         """执行一个控制步，返回观测、奖励、重置标志和附加统计。"""
         self.global_step += 1
 
@@ -565,13 +563,15 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             exec_actions = self.last_actions if self.simulate_action_latency else self.actions
             self._set_motor_targets(exec_actions)
             self._apply_motor_control()
+            if after_motor_control is not None:
+                after_motor_control()
         self._apply_gas_spring_compensation()
         self.domain_rand.before_step()
         self.wheel_slip.before_step()
-        if self._action_delay is None:
+        if self._action_delay is None and not (self._observation_delay and self._observation_delay.capture_substeps):
             self.scene.step()
         else:
-            self._step_with_action_delay()
+            self._step_with_substep_control(after_motor_control)
 
         ########### 更新buffer ###########
         self.episode_length_buf += 1
@@ -592,10 +592,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         # 世界重力在机身坐标系中的方向，保留绝对 roll/pitch 信息，不包含 yaw。
         self.projected_gravity = transform_by_quat(self.global_gravity_dir, base_quat_inv)
 
-        self.joint_pos = self.robot.get_dofs_position(self.joints_dof_idx)
-        self.joint_vel = self.robot.get_dofs_velocity(self.joints_dof_idx)
-        self.wheel_vel = self.robot.get_dofs_velocity(self.wheels_dof_idx)
-        self._update_encoder_measurements()
+        self._read_encoder_feedback()
         if self.tof is not None:
             due = self.tof_clock.advance()
             if due.any():
@@ -647,7 +644,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self._reset_training_step()
 
         ########### 更新观测值 ###########
-        self._update_observations()
+        self._update_observations(advance_delay=True)
 
         return self.get_observations(), self.reward_buf, self.reset_buf, self.extras
 
@@ -683,16 +680,26 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             batch_size=[self.num_envs],
         )
 
-    def _update_observations(self):
-        """所有 actor/critic 观测在此显式列出；字典顺序就是网络输入顺序。"""
-        jump_mode, jump_phase = self._get_jump_observations()
-        commands = torch.concatenate((self.commands, jump_mode), dim=-1)
+    def _make_observation_delay(self):
+        bounds = self.obs_cfg.get("obs_delay_substeps", DEFAULT_OBS_DELAY_SUBSTEPS)
+        return ObservationDelay(bounds, self.num_envs, self.device, PHYSICS_SUBSTEPS)
 
+    def set_observation_delay_enabled(self, enabled):
+        """切换运行时 actor 观测延迟，从当前观测开始填充历史。"""
+        if enabled != (self._observation_delay is not None):
+            self._observation_delay = self._make_observation_delay() if enabled else None
+            self._update_observations()
+
+    def _reset_observation_history(self, env_ids):
+        if self._observation_delay is not None:
+            self._observation_delay.reset(env_ids)
+
+    def _actor_observation_components(self, commands, jump_phase, *, imu_lin_acc, imu_ang_vel, projected_gravity):
         # actor：可部署的传感器测量、动作、命令及跳跃条件。
-        self.obs_components = {
-            "imu_ang_vel": self.imu_ang_vel,  # 3
-            "imu_lin_acc": self.imu_lin_acc,  # 3，IMU 比力（含重力）
-            "projected_gravity": self.projected_gravity,  # 3
+        return {
+            "imu_ang_vel": imu_ang_vel,  # 3
+            "imu_lin_acc": imu_lin_acc,  # 3，IMU 比力（含重力）
+            "projected_gravity": projected_gravity,  # 3
             "joint_pos": self.measured_joint_pos - self.default_joint_pos,  # 4
             "joint_vel": self.measured_joint_vel,  # 4
             "wheel_vel": self.measured_wheel_vel,  # 2
@@ -702,7 +709,31 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             "commands": commands,  # 5：速度、偏航速度、高度目标、两维 jump 模式 one-hot
             "jump_phase": jump_phase,  # 4：时间相位编码
         }
+
+    def _record_substep_observation(self, substep):
+        self._read_encoder_feedback()
+        imu_lin_acc, imu_ang_vel = read_substep_imu(self.imu)
+        projected_gravity = transform_by_quat(self.global_gravity_dir, inv_quat(self.robot.get_quat()))
+        jump_mode, jump_phase = self._get_jump_observations()
+        commands = torch.concatenate((self.commands, jump_mode), dim=-1)
+        components = self._actor_observation_components(
+            commands, jump_phase, imu_lin_acc=imu_lin_acc, imu_ang_vel=imu_ang_vel, projected_gravity=projected_gravity,
+        )
+        self._observation_delay.record_substep(substep, torch.concatenate(tuple(components.values()), dim=-1))
+
+    def _update_observations(self, *, advance_delay=False):
+        """所有 actor/critic 观测在此显式列出；字典顺序就是网络输入顺序。"""
+        jump_mode, jump_phase = self._get_jump_observations()
+        commands = torch.concatenate((self.commands, jump_mode), dim=-1)
+        self.obs_components = self._actor_observation_components(
+            commands, jump_phase,
+            imu_lin_acc=self.imu_lin_acc, imu_ang_vel=self.imu_ang_vel, projected_gravity=self.projected_gravity,
+        )
         self.obs_buf = torch.concatenate(tuple(self.obs_components.values()), dim=-1)
+        if self._observation_delay is not None:
+            self.obs_buf = self._observation_delay.update(self.obs_buf, advance=advance_delay)
+            widths = [component.shape[-1] for component in self.obs_components.values()]
+            self.obs_components = dict(zip(self.obs_components, self.obs_buf.split(widths, dim=-1), strict=True))
 
         # critic：与 actor 对齐的通道显式使用真值，再追加特权状态。
         # 未启用 jump 时保留零通道；ToF 课程同时控制 actor/critic 的固定宽度输入。
@@ -943,6 +974,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             value[reset_mask] = 0.0
         self.locomotion_steps[reset_mask] = 0
         self._resample_commands(reset_mask, allow_jump=False)
+        self._reset_observation_history(reset_env_ids)
 
     def _collect_episode_metrics(self, reset_mask):
         episode = self.rewards.metrics(reset_mask, "locomotion")
@@ -992,6 +1024,17 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
 
     # ============ 执行器与传感器 ============
+    def _configure_action_delay(self, env_cfg):
+        enabled = env_cfg["simulate_action_latency"]
+        delay_range = env_cfg.get("action_delay_substeps") if enabled else None
+        self._action_delay = None if delay_range is None else SubstepActionDelay(delay_range, self.actions, self.num_joints)
+        self.simulate_action_latency = enabled
+
+    def _configure_torque_response(self, env_cfg):
+        actuator_dt = self.dt if self._action_delay is None else self.dt / PHYSICS_SUBSTEPS
+        self._joint_torque_weight = _torque_response_weight(env_cfg, "joint_torque_time_constant_s", actuator_dt)
+        self._wheel_torque_weight = _torque_response_weight(env_cfg, "wheel_torque_time_constant_s", actuator_dt)
+
     def _set_motor_targets(self, actions):
         joint_targets = self.default_joint_pos + actions[:, :self.num_joints] * self.env_cfg["joint_pos_scale"]
         wheel_targets = actions[:, self.num_joints:self.num_joints + self.num_wheels] * self.env_cfg["wheel_vel_scale"]
@@ -1005,26 +1048,32 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         )
         return torch.where(self.jump.buffers.active[:, None], target_joint_pos, constrained)
 
-    def _step_with_action_delay(self):
+    def _step_with_substep_control(self, after_motor_control):
         solver = self.scene.rigid_solver
         advance = solver.substep
         substeps = 0
+        capture_substeps = self._observation_delay.capture_substeps if self._observation_delay else ()
 
-        def motor_substep(frame):
+        def advance_substep(frame):
             nonlocal substeps
-            self._set_motor_targets(self._action_delay.advance(self.actions))
-            self._apply_motor_control(read_feedback=True)
+            if self._action_delay is not None:
+                self._set_motor_targets(self._action_delay.advance(self.actions))
+                self._apply_motor_control(read_feedback=True)
+                if after_motor_control is not None:
+                    after_motor_control()
             advance(frame)
             substeps += 1
+            if substeps in capture_substeps:
+                self._record_substep_observation(substeps)
 
         # Genesis 1.2 调用刚体求解器推进内部子步，外层 scene.step 负责传感器和外力清理。
-        solver.substep = motor_substep
+        solver.substep = advance_substep
         try:
             self.scene.step()
         finally:
             solver.substep = advance
         if substeps != PHYSICS_SUBSTEPS:
-            raise RuntimeError(f"Genesis ran {substeps} motor substeps, expected {PHYSICS_SUBSTEPS}")
+            raise RuntimeError(f"Genesis ran {substeps} rigid substeps, expected {PHYSICS_SUBSTEPS}")
 
     def _apply_motor_control(self, *, read_feedback=False):
         if self._joint_torque_weight is None:
@@ -1079,8 +1128,14 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
     def _encoder_truth(self):
         return {"joint_pos": self.joint_pos, "joint_vel": self.joint_vel, "wheel_vel": self.wheel_vel}
 
+    def _read_encoder_feedback(self):
+        self.joint_pos = self.robot.get_dofs_position(self.joints_dof_idx)
+        self.joint_vel = self.robot.get_dofs_velocity(self.joints_dof_idx)
+        self.wheel_vel = self.robot.get_dofs_velocity(self.wheels_dof_idx)
+        self._update_encoder_measurements()
+
     def _update_encoder_measurements(self, reset_env_ids=None):
-        # 每个控制步只采样一次；reset 仅刷新被重置的环境。
+        # 在读出时采样噪声；reset 仅刷新被重置的环境。
         if reset_env_ids is None:
             self.sensor_noise.update(self._encoder_truth())
         else:

@@ -12,10 +12,15 @@
 
 - 窗口启动时暂停。可在 `Input` 或 `Output` 页拖动 `Pose` 中的数值，或按 `Ctrl` 点击后输入精确值。车身角度为世界系 RPY，`Base Z` 是机身原点到平地的高度。左右腿各用训练中的虚拟腿长和摆角定位。摆放后速度、动作历史和 GRU/LSTM 记忆归零，立即显示该姿态下的推理结果。
 - 新车型可在 `Pose` 中选 `Default pose` 或 [复位目录](../../src/genesis/tasks/recovery/reset_pos/ngxy_infantry_v1) 里的 `pose_leg_*` 模板，再点 `Reset pose`。模板按完整关节姿态复位，并使用训练中的离地校正。复位后暂停并清空策略记忆。
-- `Commands` 可输入当前前进速度、偏航角速度和目标高度。`Step` 执行一个控制周期，`Run` 连续执行。每帧的姿态和观测对应本次推理开始时刻。
+- `Commands` 可输入当前前进速度、偏航角速度和目标高度。`Step` 执行一个控制周期，`Run` 连续执行。每帧记录推理开始时的姿态和实际送入策略的观测。
+- `Simulation` 中可独立切换 `Action delay`、`Observation delay` 和 `Motor torque response`。启动时沿用 checkpoint 的开关状态，运行中切换无需复位姿态。
+  - `Action delay` 开启时沿用 checkpoint 的物理子步延迟范围。旧配置缺少范围时延迟一个控制周期。关闭后，当前动作在当前控制周期生效。
+  - `Observation delay` 开启时，每个控制周期按 checkpoint 的 `obs_cfg.obs_delay_substeps` 随机回看，默认是前 1 或 2 个物理子步（2 或 4 ms）。`Input` 显示实际送入策略的那一帧，`Physical` 显示当前测量值。启用和复位时以当前观测填充历史。
+  - `Motor torque response` 开启时按 checkpoint 中腿和轮的时间常数计算一阶力矩响应。原配置未开启一阶响应时，手动开启使用当前训练配置的默认时间常数。关闭后使用 Genesis 内置位置和速度控制。
+  - 可用 `--action-delay`、`--obs-delay`、`--motor-torque-model` 和对应的 `--no-` 参数覆盖启动状态。`--action-delay-substeps MIN MAX` 和 `--obs-delay-substeps MIN MAX` 可设置范围并开启相应延迟。CSV 同时记录三个开关。
 - `Motor torque output` 默认开启。取消勾选后，从下一控制步起，四个腿电机和两个轮电机同时切到零力矩控制，actor 继续推理。开关在姿态复位后保留，也可用 `--no-torque-output` 从关闭状态启动。
 - `Input` 按从 0 开始的部署输入索引显示。IMU、关节速度、轮速、腿长及指令采用原单位，归一化由策略网络内部执行。关节位置的 `Physical` 是绝对关节角，`Input` 是相对默认关节角的偏差，单位均为 rad。启用 ToF 时，`Input` 沿用各传感器的参考距离处理。
-- `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是物理步实际下发的位置或速度目标，包含 checkpoint 的动作延迟设置。暂停预览或关闭力矩输出时，`Applied` 留空。
+- `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是控制周期内最后一次实际下发的位置或速度目标，受当前动作延迟开关影响。暂停预览或关闭力矩输出时，`Applied` 留空。
 - `Plots` 实时显示最近 5 秒的仿真数据。可分别勾选左腿、右腿、左轮和右轮，也可点击各图的图例来隐藏 `Target` 或 `Feedback`。目标与 `Output` 的 `Target` 一致，反馈来自同一推理帧的测量值。每条腿显示前后两个电机的绝对关节角（rad），左右轮分别显示角速度（rad/s）。暂停时历史停止滚动，单步仍会更新曲线。重置或手动摆放姿态会清空曲线并显示新的预览点。
 - `Plots` 的 `Signal` 下拉框可切换到 `Velocity` 或 `Motor torque`。`Velocity` 显示腿关节和轮子的测量角速度（rad/s）。`Motor torque` 显示第一个物理子步开始前的电机控制力矩（N·m）。力矩需要实际步进才能采集，关闭 `Motor torque output` 后继续步进会记录零力矩。
 - 在 `Plots → Signal → IMU` 可查看 `imu_ang_vel`（角速度，rad/s）、`imu_lin_acc`（比力，m/s²，静止时包含重力响应）和 `projected_gravity`（机身坐标系下的重力投影，无量纲）。曲线对应同一推理帧的 `Input` 页 `Physical` 读数，可点击 `x`、`y`、`z` 图例隐藏单个轴。

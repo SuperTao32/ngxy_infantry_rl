@@ -14,6 +14,7 @@ from assets.robot.gas_spring import (
     GAS_SPRING_STIFFNESS,
 )
 
+from .observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS
 from .robust.randomization_config import default_randomization_cfg
 from .sensors.tof import default_tof_cfg
 from .terrains import default_terrain_cfg
@@ -136,7 +137,7 @@ def get_env_cfg() -> dict:
         "wheel_vel_scale": 30.0,
         # 每个物理子步为腿和轮分别均匀采样，含上下界。默认物理子步为 2 ms。
         "simulate_action_latency": True,
-        "action_delay_substeps": [2, 3],
+        "action_delay_substeps": [1, 1],
         # 当前阶段参与训练的类型预建各等级；类型随课程切换，等级按成功率升降。
         "terrain": {
             **default_terrain_cfg("mixture"),
@@ -181,7 +182,9 @@ def get_env_cfg() -> dict:
 def get_obs_cfg() -> dict:
     """传感器和观测预处理，actor 使用可在真机获取的观测。"""
     return {
-        # IMU。
+        # 训练时逐环境、逐控制拍采样 actor 观测延迟，单位为物理子步，含上下界。
+        "random_delay": False,
+        "obs_delay_substeps": (0, 0),  # IMU。
         "imu": {
             "link_name": "base_link",
             "pos_offset": [0.0, 0.0, 0.0],
