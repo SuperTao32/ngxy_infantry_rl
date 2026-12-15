@@ -27,6 +27,7 @@ from assets.robot.gas_spring import (
     GAS_SPRING_STIFFNESS,
 )
 
+from .action_delay import SubstepActionDelay
 from .curriculum import CurriculumManager
 from .sensors.base_contact import BaseContactRegions
 from .robust.dynamics_randomization import DynamicsRandomizationManager, MOTOR_NAMES, SPRING_NAMES
@@ -46,6 +47,17 @@ from .tasks.recovery import Recovery
 from .tasks.jump import Jump
 from .tasks.terrain_cross import TerrainCross
 from .utils.tracking_gate import DEFAULT_TRACKING_GATE_CFG
+
+
+PHYSICS_SUBSTEPS = 5
+
+
+def _torque_response_weight(env_cfg, key, dt):
+    time_constant = float(env_cfg.get(key, 0.0))
+    if not math.isfinite(time_constant) or time_constant < 0.0:
+        raise ValueError(f"{key} must be finite and nonnegative")
+    # Exact discretization of the first-order response to a held torque demand.
+    return -math.expm1(-dt / time_constant) if time_constant > 0.0 else None
 
 
 class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
@@ -108,7 +120,14 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.dt = float(env_cfg.get("control_dt", 0.01))
         self.resample_step = max(1, math.ceil(self.env_cfg["resampling_time_s"] / self.dt))
         self.simulate_action_latency = env_cfg["simulate_action_latency"]
+        delay_range = env_cfg.get("action_delay_substeps") if self.simulate_action_latency else None
+        self.actions = torch.zeros((self.num_envs, self.num_actions), dtype=gs.tc_float, device=self.device)
+        self.last_actions = torch.zeros_like(self.actions)
+        self._action_delay = None if delay_range is None else SubstepActionDelay(delay_range, self.actions, self.num_joints)
+        actuator_dt = self.dt if self._action_delay is None else self.dt / PHYSICS_SUBSTEPS
         self.max_episode_length = math.ceil(env_cfg["episode_length_s"] / self.dt)
+        self._joint_torque_weight = _torque_response_weight(env_cfg, "joint_torque_time_constant_s", actuator_dt)
+        self._wheel_torque_weight = _torque_response_weight(env_cfg, "wheel_torque_time_constant_s", actuator_dt)
 
         # IMU配置
         self.imu_cfg = self.sensor_noise.imu_options(obs_cfg.get("imu", {}))
@@ -266,7 +285,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.scene = gs.Scene(
             sim_options=gs.options.SimOptions(
                 dt=self.dt,
-                substeps=5,
+                substeps=PHYSICS_SUBSTEPS,
             ),
             rigid_options=gs.options.RigidOptions(
                 batch_dofs_info=self.batch_dofs_info,
@@ -413,8 +432,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
         ############################# buffers 创建 ###############################
         # RL 交互：动作、指令、奖励和 episode 状态
-        self.actions = torch.zeros((self.num_envs, self.num_actions), dtype=gs.tc_float, device=gs.device)
-        self.last_actions = torch.zeros_like(self.actions)
         self.target_joint_pos = torch.empty((self.num_envs, self.num_joints), dtype=gs.tc_float, device=gs.device)
         self.target_wheel_vel = torch.empty((self.num_envs, self.num_wheels), dtype=gs.tc_float, device=gs.device)
         self.commands = torch.empty((self.num_envs, self.num_commands), dtype=gs.tc_float, device=gs.device)
@@ -428,6 +445,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.joint_pos = torch.empty((self.num_envs, self.num_joints), dtype=gs.tc_float, device=gs.device)
         self.joint_vel = torch.empty_like(self.joint_pos)
         self.wheel_vel = torch.empty((self.num_envs, self.num_wheels), dtype=gs.tc_float, device=gs.device)
+        self.joint_motor_torque = torch.zeros_like(self.joint_pos)
+        self.wheel_motor_torque = torch.zeros_like(self.wheel_vel)
         self.sensor_noise.bind(self._encoder_truth())
         for name, value in self.sensor_noise.measurements.items():
             setattr(self, "measured_" + name, value)
@@ -542,23 +561,17 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         # 接收下一拍动作时再推进历史；重复读取/组装观测不能改变两拍动作。
         self.last_actions.copy_(self.actions)
         self.actions.copy_(actions)
-        exec_actions = self.last_actions if self.simulate_action_latency else self.actions
-
-        target_joint_pos = exec_actions[:, : self.num_joints] * self.env_cfg["joint_pos_scale"]
-        target_wheel_vel = exec_actions[:, self.num_joints : self.num_joints + self.num_wheels] * self.env_cfg["wheel_vel_scale"]
-
-        target_joint_pos = target_joint_pos + self.default_joint_pos
-        target_joint_pos = self.domain_rand.offset_joint_targets(target_joint_pos)
-        target_joint_pos = self._constrain_joint_targets(target_joint_pos)
-        self.target_joint_pos.copy_(target_joint_pos)
-        self.target_wheel_vel.copy_(target_wheel_vel)
-
-        self.robot.control_dofs_position(target_joint_pos, self.joints_dof_idx)
-        self.robot.control_dofs_velocity(target_wheel_vel, self.wheels_dof_idx)
+        if self._action_delay is None:
+            exec_actions = self.last_actions if self.simulate_action_latency else self.actions
+            self._set_motor_targets(exec_actions)
+            self._apply_motor_control()
         self._apply_gas_spring_compensation()
         self.domain_rand.before_step()
         self.wheel_slip.before_step()
-        self.scene.step()
+        if self._action_delay is None:
+            self.scene.step()
+        else:
+            self._step_with_action_delay()
 
         ########### 更新buffer ###########
         self.episode_length_buf += 1
@@ -861,6 +874,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             torch.concatenate((reset_base_lin_vel, reset_base_ang_vel_body), dim=-1),
             dofs_idx_local=slice(0, 6), envs_idx=reset_env_ids, skip_forward=True,
         )
+        self._reset_motor_control(reset_env_ids)
         reset_base_euler = quat_to_xyz(
             transform_quat_by_quat(reset_base_quat, self.init_base_quat_inv), rpy=True, degrees=True,
         )
@@ -978,13 +992,70 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
 
     # ============ 执行器与传感器 ============
+    def _set_motor_targets(self, actions):
+        joint_targets = self.default_joint_pos + actions[:, :self.num_joints] * self.env_cfg["joint_pos_scale"]
+        wheel_targets = actions[:, self.num_joints:self.num_joints + self.num_wheels] * self.env_cfg["wheel_vel_scale"]
+        joint_targets = self.domain_rand.offset_joint_targets(joint_targets)
+        self.target_joint_pos.copy_(self._constrain_joint_targets(joint_targets))
+        self.target_wheel_vel.copy_(wheel_targets)
+
     def _constrain_joint_targets(self, target_joint_pos):
         constrained = constrain_leg_targets(
             target_joint_pos, self.leg_front_joint_indices, self.leg_rear_joint_indices, self.max_motor_separation,
         )
-        active = self.jump.buffers.active
-        constrained[active] = target_joint_pos[active]
-        return constrained
+        return torch.where(self.jump.buffers.active[:, None], target_joint_pos, constrained)
+
+    def _step_with_action_delay(self):
+        solver = self.scene.rigid_solver
+        advance = solver.substep
+        substeps = 0
+
+        def motor_substep(frame):
+            nonlocal substeps
+            self._set_motor_targets(self._action_delay.advance(self.actions))
+            self._apply_motor_control(read_feedback=True)
+            advance(frame)
+            substeps += 1
+
+        # Genesis 1.2 调用刚体求解器推进内部子步，外层 scene.step 负责传感器和外力清理。
+        solver.substep = motor_substep
+        try:
+            self.scene.step()
+        finally:
+            solver.substep = advance
+        if substeps != PHYSICS_SUBSTEPS:
+            raise RuntimeError(f"Genesis ran {substeps} motor substeps, expected {PHYSICS_SUBSTEPS}")
+
+    def _apply_motor_control(self, *, read_feedback=False):
+        if self._joint_torque_weight is None:
+            self.robot.control_dofs_position(self.target_joint_pos, self.joints_dof_idx)
+        else:
+            joint_pos = self.robot.get_dofs_position(self.joints_dof_idx) if read_feedback else self.joint_pos
+            joint_vel = self.robot.get_dofs_velocity(self.joints_dof_idx) if read_feedback else self.joint_vel
+            demand = self.joint_kp * (self.target_joint_pos - joint_pos) - self.joint_kd * joint_vel
+            demand.clamp_(-self.joint_force_limit, self.joint_force_limit)
+            self.joint_motor_torque.lerp_(demand, self._joint_torque_weight)
+            self.robot.control_dofs_force(self.joint_motor_torque, self.joints_dof_idx)
+
+        if self._wheel_torque_weight is None:
+            self.robot.control_dofs_velocity(self.target_wheel_vel, self.wheels_dof_idx)
+        else:
+            wheel_vel = self.robot.get_dofs_velocity(self.wheels_dof_idx) if read_feedback else self.wheel_vel
+            demand = self.wheel_kd * (self.target_wheel_vel - wheel_vel)
+            demand.clamp_(-self.wheel_force_limit, self.wheel_force_limit)
+            self.wheel_motor_torque.lerp_(demand, self._wheel_torque_weight)
+            self.robot.control_dofs_force(self.wheel_motor_torque, self.wheels_dof_idx)
+
+    def _reset_motor_control(self, env_ids):
+        if self._action_delay is not None:
+            self._action_delay.reset(env_ids)
+        for weight, torque, indices in (
+            (self._joint_torque_weight, self.joint_motor_torque, self.joints_dof_idx),
+            (self._wheel_torque_weight, self.wheel_motor_torque, self.wheels_dof_idx),
+        ):
+            if weight is not None:
+                torque[env_ids] = 0.0
+                self.robot.control_dofs_force(torque[env_ids], indices, envs_idx=env_ids)
 
     def _apply_gas_spring_compensation(self):
         """以实际滑动关节位移（m）计算二次拟合力，工作区间外保持边界值。"""

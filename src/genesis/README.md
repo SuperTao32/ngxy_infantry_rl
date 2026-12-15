@@ -16,6 +16,20 @@
 提供 locomotion 奖励项。`reward_buffer.py` 只复用结算和累计逻辑；env、recovery、
 jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计。
 
+### 电机力矩响应
+
+腿的位置 PD 和轮子的速度 P 用当前关节反馈计算目标力矩。限幅后按
+`力矩 += (目标力矩 − 力矩) × (1 − exp(−dt / T))` 更新，并直接施加到关节。
+`joint_torque_time_constant_s` 和 `wheel_torque_time_constant_s` 分别配置腿和轮的 `T`，单位为秒。
+新训练的默认值均为 `0.01`，是待实机辨识的初值。设为 `0` 或在旧存档中缺省时，对应电机组使用 Genesis 内置控制。
+
+`action_delay_substeps` 配置指令延迟的整数范围，含上下界，默认 `[2, 5]`。
+策略每 `control_dt` 更新一次，每拍包含 5 个物理子步。启用范围延迟时，每个子步为各环境的腿和轮分别采样，
+并用 `dt = control_dt / 5` 更新力矩。默认设置下 `[1, 2]` 为 2–4 ms，`[2, 4]` 为 4–8 ms，`[2, 2]` 为固定 4 ms。
+训练和评估可用 `--action-delay-substeps 1 2` 覆盖配置。`[0, 0]` 仍以物理子步更新力矩，目标立即生效。
+`simulate_action_latency` 设为 `False` 时，每控制拍直接使用当前动作。旧存档缺少范围且启用该开关时，仍延迟一个控制拍。
+复位时清除所选环境的指令历史和力矩状态。
+
 ### 气弹簧
 
 `q` 为 `left_spring2_joint` / `right_spring2_joint` 的滑动位移（m）。

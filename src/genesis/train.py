@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 import sys
 
+from .action_delay import add_action_delay_argument, apply_action_delay_argument
 from .config import FRAMEWORK, env_kwargs, get_cfgs
 from .tools.distributed import launch_training, training_workers
 from .terrains.stages import terrain_weights_at_iteration
@@ -40,6 +41,7 @@ def main(argv=None):
     )
     add_resume_arguments(parser)
     add_randomization_arguments(parser, evaluation=False)
+    add_action_delay_argument(parser)
     args = parser.parse_args(argv)
     if args.num_envs < 1 or args.max_iterations < 1:
         parser.error("--num-envs and --max-iterations must be positive")
@@ -89,6 +91,7 @@ def _train(args, parser, workers):
 
     configs["train_cfg"]["seed"] = args.seed
     apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
+    apply_action_delay_argument(parser, configs["env_cfg"], args.action_delay_substeps)
     run_dir = workers.primary(create_versioned_run_dir, args.log_root, args.exp_name)
     configs["train_cfg"]["run_name"] = f"{args.exp_name}/{run_dir.name}"
     arguments = {**vars(args), "num_gpus": workers.world_size, **workers.metadata(args.num_envs, args.seed)}

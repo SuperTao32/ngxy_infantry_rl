@@ -127,12 +127,16 @@ def get_env_cfg() -> dict:
         "joint_kp": 50.0,
         "joint_kd": 2.0,
         "wheel_kd": 0.3,
-        "joint_force_limit": 25.0,
+        "joint_force_limit": 35.0,
         "wheel_force_limit": 2.0,
+        # 电机力矩的一阶时间常数（秒）。初值待实机辨识，0 使用 Genesis 内置控制。
+        "joint_torque_time_constant_s": 0.01,
+        "wheel_torque_time_constant_s": 0.01,
         "joint_pos_scale": 0.25,
         "wheel_vel_scale": 30.0,
-        # 固定一拍动作延迟；不属于 domain_rand。
+        # 每个物理子步为腿和轮分别均匀采样，含上下界。默认物理子步为 2 ms。
         "simulate_action_latency": True,
+        "action_delay_substeps": [2, 3],
         # 当前阶段参与训练的类型预建各等级；类型随课程切换，等级按成功率升降。
         "terrain": {
             **default_terrain_cfg("mixture"),
@@ -313,8 +317,8 @@ def get_curriculum_cfg() -> dict:
                         "base_height_range": [STANDING_HEIGHT_M, HIGH_BASE_HEIGHT_M],
                     },
                     "tracking_gate": {
-                        "attitude_full_angle_deg": 1.0,
-                        "attitude_zero_angle_deg": 4.0,
+                        "attitude_full_angle_deg": 3.0,
+                        "attitude_zero_angle_deg": 6.0,
                         "floor": 0.05,
                     },
                     "reward_scales": {
@@ -343,8 +347,8 @@ def get_curriculum_cfg() -> dict:
                     "tracking_gate": {
                         "height_full_error": 0.02,
                         "height_zero_error": 0.05,
-                        "attitude_full_angle_deg": 0.8,
-                        "attitude_zero_angle_deg": 3.0,
+                        "attitude_full_angle_deg": 2.0,
+                        "attitude_zero_angle_deg": 5.0,
                         "floor": 0.05,
                     },
                     "reward_scales": {
@@ -371,8 +375,8 @@ def get_curriculum_cfg() -> dict:
                     "tracking_gate": {
                         "height_full_error": 0.01,
                         "height_zero_error": 0.04,
-                        "attitude_full_angle_deg": 0.3,
-                        "attitude_zero_angle_deg": 1.5,
+                        "attitude_full_angle_deg": 1.5,
+                        "attitude_zero_angle_deg": 3.0,
                         "floor": 0.05,
                     },
                     "reward_scales": {
@@ -419,21 +423,6 @@ def get_curriculum_cfg() -> dict:
             {
                 "name": "rand3",
                 "start_iteration": 7000,
-                "targets": {
-                    "domain_rand": {
-                        "strength": 1.0,
-                    },
-                    "sensor_noise": {
-                        "strength": 1.0,
-                    },
-                    "wheel_slip": {
-                        "strength": 1.0,
-                    },
-                },
-            },
-            {
-                "name": "stable",
-                "start_iteration": 10000,
                 "targets": {
                     "domain_rand": {
                         "strength": 1.0,
