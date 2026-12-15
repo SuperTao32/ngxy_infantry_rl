@@ -309,7 +309,7 @@ class DynamicsRandomizationManager:
         if name in self.motor_scales:
             applied = applied * self.motor_scales[name][ids]
         # 同时缩放 PD 增益和力矩限幅，等价于 strength * clip(PD, ±nominal_limit)。
-        # 保留 Genesis 每个物理子步的闭环控制，不在控制步手算一次固定力矩。
+        # Genesis 内置控制与一阶执行器共用相同的逐环境参数。
         applied = applied * self.motor_strengths[ids]
         indices = self.wheel_indices if name.startswith("wheel_") else self.joint_indices
         kwargs = {"envs_idx": ids} if self.batched_dofs else {}

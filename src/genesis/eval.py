@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
+from .action_delay import add_action_delay_argument, apply_action_delay_argument
 from .config import FRAMEWORK, env_kwargs
 from .robust.randomization_config import add_randomization_arguments, apply_randomization_arguments
 from .terrains import TERRAIN_PRESETS, default_terrain_cfg, resolve_terrain_cfg
@@ -28,6 +29,7 @@ def main(argv=None):
                         help="default: manual with viewer, auto without viewer")
     parser.add_argument("--output", type=Path)
     add_randomization_arguments(parser, evaluation=True)
+    add_action_delay_argument(parser)
     args = parser.parse_args(argv)
     if args.steps is not None and args.steps < 1:
         parser.error("--steps must be positive")
@@ -60,6 +62,7 @@ def main(argv=None):
     del saved
     configs["env_cfg"]["terrain"] = terrain
     apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
+    apply_action_delay_argument(parser, configs["env_cfg"], args.action_delay_substeps)
     import genesis as gs
     from .env import WheelLegInfantryEnv
     from .tools.interactive_env import InteractiveEnv
