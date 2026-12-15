@@ -8,6 +8,7 @@ import numpy as np
 from genesis.ext.pyrender.overlay.plugin import ImGuiOverlayPlugin
 from imgui_bundle import implot
 
+from .inference import IMU_AXES, IMU_UNITS
 from .pose import RPY_FIELDS
 
 
@@ -27,7 +28,7 @@ POSE_CONTROLS = (
 )
 
 COMMAND_CONTROLS = (("Vx (m/s)", 0.01), ("Wz (rad/s)", 0.01), ("Height (m)", 0.001))
-PLOT_SIGNALS = ("Target / Feedback", "Velocity", "Motor torque")
+PLOT_SIGNALS = ("Target / Feedback", "Velocity", "Motor torque", "IMU")
 
 
 def _number(value):
@@ -63,6 +64,17 @@ def _draw_table(imgui, name, columns, rows):
                     if imgui.is_item_hovered(imgui.HoveredFlags_.for_tooltip) and imgui.calc_text_size(cell).x > cell_width:
                         imgui.set_tooltip(cell)
         imgui.end_table()
+
+
+def _imu_plots(samples):
+    plots = []
+    for group, unit in IMU_UNITS.items():
+        series = []
+        for axis in IMU_AXES:
+            channel = f"{group}.{axis}"
+            series.append((axis, [sample.imu.get(channel) for sample in samples]))
+        plots.append((group, unit, series))
+    return plots
 
 
 class ProbeOverlay(ImGuiOverlayPlugin):
@@ -215,6 +227,23 @@ class ProbeOverlay(ImGuiOverlayPlugin):
         imgui.set_next_item_width(175.0)
         _, self.plot_signal_index = imgui.combo("Signal", self.plot_signal_index, PLOT_SIGNALS)
         signal = PLOT_SIGNALS[self.plot_signal_index]
+        samples = self.session.plot_samples()
+        if signal == "IMU":
+            plots = _imu_plots(samples)
+        else:
+            motors = self._selected_motors(imgui)
+            if not motors:
+                imgui.text_disabled("Select a leg or wheel to plot.")
+                return
+            if signal == "Motor torque":
+                samples = tuple(sample for sample in samples if sample.torques is not None)
+                if not samples:
+                    imgui.text_disabled("Run or step to sample motor torque.")
+            plots = self._motor_plots(samples, motors, signal) if samples else ()
+        if samples:
+            self._draw_plot_grid(imgui, samples, plots)
+
+    def _selected_motors(self, imgui):
         motors = []
         for index, (label, indices) in enumerate(self.plot_groups):
             if index % 2:
@@ -222,43 +251,47 @@ class ProbeOverlay(ImGuiOverlayPlugin):
             _, self.plot_enabled[label] = imgui.checkbox(label, self.plot_enabled[label])
             if self.plot_enabled[label]:
                 motors.extend(indices)
-        if not motors:
-            imgui.text_disabled("Select a leg or wheel to plot.")
-            return
-        samples = self.session.plot_samples()
-        if signal == "Motor torque":
-            samples = tuple(sample for sample in samples if sample[2] is not None)
-            if not samples:
-                imgui.text_disabled("Run or step to sample motor torque.")
-        if not samples:
-            return
+        return motors
+
+    def _motor_plots(self, samples, motors, signal):
+        plots = []
+        for index in motors:
+            row = samples[-1].actions[index]
+            title = row.name.removesuffix("_joint").replace("_", " ").capitalize()
+            if signal == "Velocity":
+                unit = "rad/s"
+                series = (("Velocity", [sample.actions[index].velocity for sample in samples]),)
+            elif signal == "Motor torque":
+                unit = "N·m"
+                series = (("Torque", [sample.torques[index] for sample in samples]),)
+            else:
+                unit = row.unit
+                series = (
+                    ("Target", [sample.actions[index].target for sample in samples]),
+                    ("Feedback", [sample.actions[index].feedback for sample in samples]),
+                )
+            plots.append((f"{title}##motor_{index}_{self.plot_signal_index}", unit, series))
+        return plots
+
+    def _draw_plot_grid(self, imgui, samples, plots):
         if self._plot_ctx is None:
             self._plot_ctx = implot.create_context()
         implot.set_current_context(self._plot_ctx)
 
-        times, frames, torques = zip(*samples)
-        times = np.asarray(times)
+        times = np.asarray([sample.time_s for sample in samples])
         start = max(0.0, times[-1] - self.session.plot_window_s)
         draw_series = implot.plot_line if len(times) > 1 else implot.plot_scatter
         available = imgui.get_content_region_avail()
-        columns = min(len(motors), 2) if available.x >= 420 else 1
+        columns = min(len(plots), 2) if available.x >= 420 else 1
         visible = imgui.begin_child("plot_history", (0, max(180.0, available.y)))
-        if visible and imgui.begin_table("motor_plots", columns, imgui.TableFlags_.sizing_stretch_same):
-            for index in motors:
+        if visible and imgui.begin_table("plot_grid", columns, imgui.TableFlags_.sizing_stretch_same):
+            for title, unit, series in plots:
                 imgui.table_next_column()
-                row = frames[-1][index]
-                title = row.name.removesuffix("_joint").replace("_", " ").capitalize()
-                unit = {"Velocity": "rad/s", "Motor torque": "N·m"}.get(signal, row.unit)
-                if implot.begin_plot(f"{title}##motor_{index}_{self.plot_signal_index}", (-1, 170)):
+                if implot.begin_plot(title, (-1, 170)):
                     implot.setup_axes("Simulation time (s)", unit, implot.AxisFlags_.lock, implot.AxisFlags_.auto_fit)
                     implot.setup_axis_limits(implot.ImAxis_.x1, start, start + self.session.plot_window_s, implot.Cond_.always)
-                    if signal == "Velocity":
-                        draw_series("Velocity", times, np.asarray([frame[index].velocity for frame in frames]))
-                    elif signal == "Motor torque":
-                        draw_series("Torque", times, np.asarray([sample[index] for sample in torques]))
-                    else:
-                        draw_series("Target", times, np.asarray([frame[index].target for frame in frames]))
-                        draw_series("Feedback", times, np.asarray([frame[index].feedback for frame in frames]))
+                    for label, values in series:
+                        draw_series(label, times, np.asarray(values, dtype=float))
                     implot.end_plot()
             imgui.end_table()
         imgui.end_child()

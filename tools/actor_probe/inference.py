@@ -8,6 +8,14 @@ import torch
 from src.genesis.tasks.jump.config import MODE_NAMES
 
 
+IMU_AXES = ("x", "y", "z")
+IMU_UNITS = {
+    "imu_ang_vel": "rad/s",
+    "imu_lin_acc": "m/s²",
+    "projected_gravity": "1",
+}
+
+
 @dataclass(frozen=True)
 class ObservationRow:
     index: int
@@ -80,12 +88,9 @@ class ActorProbe:
 
     def _observation_rows(self, actor_input):
         env = self.env
-        axes = ("x", "y", "z")
         mixed_units = ("m/s", "rad/s", "m") + ("",) * len(MODE_NAMES)
         groups = {
-            "imu_ang_vel": (axes, "rad/s", env.imu_ang_vel[0]),
-            "imu_lin_acc": (axes, "m/s²", env.imu_lin_acc[0]),
-            "projected_gravity": (axes, "1", env.projected_gravity[0]),
+            **{group: (IMU_AXES, unit, getattr(env, group)[0]) for group, unit in IMU_UNITS.items()},
             "joint_pos": (self.joint_names, "rad", env.measured_joint_pos[0]),
             "joint_vel": (self.joint_names, "rad/s", env.measured_joint_vel[0]),
             "wheel_vel": (self.wheel_names, "rad/s", env.measured_wheel_vel[0]),

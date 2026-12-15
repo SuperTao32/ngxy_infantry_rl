@@ -22,8 +22,10 @@ from src.genesis.tasks.recovery.reset_pose import RESET_POSE_DIR
 from src.genesis.terrains import default_terrain_cfg
 from src.genesis.tools.run_utils import load_run_configs, resolve_checkpoint, resolve_run_dir
 
+from .inference import IMU_UNITS
+
 if TYPE_CHECKING:
-    from .inference import ActorProbeFrame
+    from .inference import ActionRow, ActorProbeFrame
 
 NGXY_POSE_DIR = RESET_POSE_DIR / "ngxy_infantry_v1"
 
@@ -52,6 +54,14 @@ class Snapshot:
             row[f"{key}_target"] = action.target
             row[f"{key}_applied"] = action.applied
         return row
+
+
+@dataclass(frozen=True)
+class PlotSample:
+    time_s: float
+    actions: tuple[ActionRow, ...]
+    torques: tuple[float, ...] | None
+    imu: dict[str, float | None]
 
 
 class ProbeSession:
@@ -131,11 +141,12 @@ class ProbeSession:
             self.steps += 1
         snapshot = Snapshot(step, step * self.env.dt, not advance, pose, frame, torque_output_enabled=self.torque_output_enabled)
         self.snapshot = snapshot
+        imu = {row.name: row.physical for row in frame.observations if row.name.partition(".")[0] in IMU_UNITS}
         with self._plot_lock:
             # 暂停时的预览和随后执行的同一拍共用时间戳。
-            if self._plot_history and self._plot_history[-1][0] == snapshot.time_s:
+            if self._plot_history and self._plot_history[-1].time_s == snapshot.time_s:
                 self._plot_history.pop()
-            self._plot_history.append((snapshot.time_s, frame.actions, torques))
+            self._plot_history.append(PlotSample(snapshot.time_s, frame.actions, torques, imu))
         self.record(snapshot)
 
     def plot_samples(self):
