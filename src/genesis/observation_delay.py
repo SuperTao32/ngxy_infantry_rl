@@ -4,10 +4,14 @@ import torch
 
 from .action_delay import resolve_delay_substeps
 
+
+DEFAULT_OBS_DELAY_SUBSTEPS = (1, 2)
+
+
 def add_obs_delay_substeps_argument(parser):
     parser.add_argument(
         "--obs-delay-substeps", type=int, nargs=2, metavar=("MIN", "MAX"),
-        help="uniform actor observation delay in physics substeps (inclusive, 2 ms per substep at the default control rate)",
+        help="uniform actor observation delay in physics substeps (inclusive, 1 ms per substep by default)",
     )
 
 

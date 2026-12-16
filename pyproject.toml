@@ -15,6 +15,7 @@ dependencies = [
     "tabulate>=0.10.0",
     "pyserial",
     "matplotlib",
+    "cma>=4.4.4,<5",
 ]
 
 [tool.uv]

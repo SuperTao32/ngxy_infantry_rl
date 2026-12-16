@@ -14,7 +14,6 @@ from assets.robot.gas_spring import (
     GAS_SPRING_STIFFNESS,
 )
 
-from .observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS
 from .robust.randomization_config import default_randomization_cfg
 from .sensors.tof import default_tof_cfg
 from .terrains import default_terrain_cfg
@@ -26,7 +25,7 @@ FRAMEWORK = "ngxy_infantry_v1"
 STANDING_HEIGHT_M = 0.11
 MAX_BASE_HEIGHT_M = 0.29
 HIGH_BASE_HEIGHT_M = 0.24
-
+WHEEL_REDUCTION_RATIO = 15.76
 
 def get_train_cfg(exp_name: str) -> dict:
     """单策略 actor/critic 网络、PPO 更新参数和运行记录设置。"""
@@ -128,16 +127,22 @@ def get_env_cfg() -> dict:
         "joint_kp": 50.0,
         "joint_kd": 2.0,
         "wheel_kd": 0.3,
-        "joint_force_limit": 35.0,
-        "wheel_force_limit": 2.0,
-        # 电机力矩的一阶时间常数（秒）。初值待实机辨识，0 使用 Genesis 内置控制。
-        "joint_torque_time_constant_s": 0.01,
-        "wheel_torque_time_constant_s": 0.01,
+        "joint_force_limit": 40.0,
+        "wheel_force_limit": 5.0,
+        # 力矩和转速均为关节输出轴参数。
+        "joint_dc_motor": {"torque_scale": 1.0, "stall_torque_nm": 40.0, "no_load_speed_rpm": 160},
+        "wheel_dc_motor": {"torque_scale": 1.0, "stall_torque_nm": 0.33 * WHEEL_REDUCTION_RATIO, "no_load_speed_rpm": 9400 / WHEEL_REDUCTION_RATIO},
+        # 执行器纯延迟（秒），填写独立辨识得到的 tau_ref 到 tau_fdb 延迟。
+        "joint_actuator_delay_s": 0.004776,
+        "wheel_actuator_delay_s": 0.000227,
+        # 纯延迟之后的一阶时间常数（秒）。
+        "joint_torque_time_constant_s": 0.012,
+        "wheel_torque_time_constant_s": 0.0036,
         "joint_pos_scale": 0.25,
         "wheel_vel_scale": 30.0,
-        # 每个物理子步为腿和轮分别均匀采样，含上下界。默认物理子步为 2 ms。
+        # Actor 发布到低层读取整条动作的延迟，单位为 1 ms 底层控制拍。
         "simulate_action_latency": True,
-        "action_delay_substeps": [1, 1],
+        "action_delay_substeps": [1, 3],
         # 当前阶段参与训练的类型预建各等级；类型随课程切换，等级按成功率升降。
         "terrain": {
             **default_terrain_cfg("mixture"),
@@ -172,7 +177,7 @@ def get_env_cfg() -> dict:
         "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
         "base_init_lin_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
         "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
-        "control_dt": 0.01,
+        "control_dt": 0.01,  # 策略周期，默认每 10 个 1 ms 底层拍发布一次动作。
         "recovery": get_recovery_cfg(standing_height_m=STANDING_HEIGHT_M, pose_sources=NGXY_RESET_POSE_FILES),
         "jump": get_jump_cfg(standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT_M),
         "terrain_cross": get_terrain_cross_cfg(standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT_M),
@@ -183,8 +188,8 @@ def get_obs_cfg() -> dict:
     """传感器和观测预处理，actor 使用可在真机获取的观测。"""
     return {
         # 训练时逐环境、逐控制拍采样 actor 观测延迟，单位为物理子步，含上下界。
-        "random_delay": False,
-        "obs_delay_substeps": (0, 0),  # IMU。
+        "random_delay": True,
+        "obs_delay_substeps": (1, 2),
         "imu": {
             "link_name": "base_link",
             "pos_offset": [0.0, 0.0, 0.0],

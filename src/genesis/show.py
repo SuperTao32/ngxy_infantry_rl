@@ -190,7 +190,7 @@ def _cell(imgui, text):
 def build_scene(gs, cfg, *, show_viewer):
     model_path = Path(__file__).resolve().parents[2] / cfg["robot_mjcf"]
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(dt=cfg["control_dt"], substeps=20),
+        sim_options=gs.options.SimOptions(dt=cfg["control_dt"], substeps=10),
         rigid_options=gs.options.RigidOptions(enable_self_collision=False, tolerance=1e-5),
         viewer_options=gs.options.ViewerOptions(
             enable_gui=show_viewer, res=(1440, 900),

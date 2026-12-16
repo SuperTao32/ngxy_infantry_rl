@@ -14,10 +14,10 @@
 - 新车型可在 `Pose` 中选 `Default pose` 或 [复位目录](../../src/genesis/tasks/recovery/reset_pos/ngxy_infantry_v1) 里的 `pose_leg_*` 模板，再点 `Reset pose`。模板按完整关节姿态复位，并使用训练中的离地校正。复位后暂停并清空策略记忆。
 - `Commands` 可输入当前前进速度、偏航角速度和目标高度。`Step` 执行一个控制周期，`Run` 连续执行。每帧记录推理开始时的姿态和实际送入策略的观测。
 - `Simulation` 中可独立切换 `Action delay`、`Observation delay` 和 `Motor torque response`。启动时沿用 checkpoint 的开关状态，运行中切换无需复位姿态。
-  - `Action delay` 开启时沿用 checkpoint 的物理子步延迟范围。旧配置缺少范围时延迟一个控制周期。关闭后，当前动作在当前控制周期生效。
-  - `Observation delay` 开启时，每个控制周期按 checkpoint 的 `obs_cfg.obs_delay_substeps` 随机回看，默认是前 1 或 2 个物理子步（2 或 4 ms）。`Input` 显示实际送入策略的那一帧，`Physical` 显示当前测量值。启用和复位时以当前观测填充历史。
-  - `Motor torque response` 开启时按 checkpoint 中腿和轮的时间常数计算一阶力矩响应。原配置未开启一阶响应时，手动开启使用当前训练配置的默认时间常数。关闭后使用 Genesis 内置位置和速度控制。
-  - 可用 `--action-delay`、`--obs-delay`、`--motor-torque-model` 和对应的 `--no-` 参数覆盖启动状态。`--action-delay-substeps MIN MAX` 和 `--obs-delay-substeps MIN MAX` 可设置范围并开启相应延迟。CSV 同时记录三个开关。
+  - `Action delay` 使用 checkpoint 的策略应用延迟范围，单位为 1 ms 底层控制拍。每次 Actor 发布时为整条动作采样一次。旧配置缺少范围时延迟一个策略周期。关闭后，动作在第一底层拍生效。
+  - `Observation delay` 开启时，每个控制周期按 checkpoint 的 `obs_cfg.obs_delay_substeps` 随机回看，默认物理步长为 1 ms。`Input` 显示实际送入策略的那一帧，`Physical` 显示当前测量值。启用和复位时以当前观测填充历史。
+  - `Motor torque response` 按 checkpoint 中腿和轮各自的执行器纯延迟和时间常数计算力矩。开启时，未配置电机模型的 checkpoint 使用当前训练配置的电机参数。关闭后使用 Genesis 内置位置和速度控制。
+  - 可用 `--action-delay`、`--obs-delay`、`--motor-torque-model` 和对应的 `--no-` 参数覆盖启动状态。`--action-delay-substeps MIN MAX` 和 `--obs-delay-substeps MIN MAX` 可设置范围并开启相应延迟。`--joint-actuator-delay-s` 和 `--wheel-actuator-delay-s` 可分别覆盖两组电机的纯延迟。CSV 同时记录三个开关。
 - `Motor torque output` 默认开启。取消勾选后，从下一控制步起，四个腿电机和两个轮电机同时切到零力矩控制，actor 继续推理。开关在姿态复位后保留，也可用 `--no-torque-output` 从关闭状态启动。
 - `Input` 按从 0 开始的部署输入索引显示。IMU、关节速度、轮速、腿长及指令采用原单位，归一化由策略网络内部执行。关节位置的 `Physical` 是绝对关节角，`Input` 是相对默认关节角的偏差，单位均为 rad。启用 ToF 时，`Input` 沿用各传感器的参考距离处理。
 - `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是控制周期内最后一次实际下发的位置或速度目标，受当前动作延迟开关影响。暂停预览或关闭力矩输出时，`Applied` 留空。

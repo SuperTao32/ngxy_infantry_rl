@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .action_delay import add_action_delay_argument, apply_action_delay_argument
 from .config import FRAMEWORK, env_kwargs
+from .motor import add_actuator_delay_arguments, apply_actuator_delay_arguments
 from .robust.randomization_config import add_randomization_arguments, apply_randomization_arguments
 from .terrains import TERRAIN_PRESETS, default_terrain_cfg, resolve_terrain_cfg
 from .tools.run_utils import load_run_configs, resolve_checkpoint, resolve_run_dir
@@ -30,6 +31,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path)
     add_randomization_arguments(parser, evaluation=True)
     add_action_delay_argument(parser)
+    add_actuator_delay_arguments(parser)
     args = parser.parse_args(argv)
     if args.steps is not None and args.steps < 1:
         parser.error("--steps must be positive")
@@ -63,6 +65,7 @@ def main(argv=None):
     configs["env_cfg"]["terrain"] = terrain
     apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
     apply_action_delay_argument(parser, configs["env_cfg"], args.action_delay_substeps)
+    apply_actuator_delay_arguments(parser, configs["env_cfg"], args)
     import genesis as gs
     from .env import WheelLegInfantryEnv
     from .tools.interactive_env import InteractiveEnv

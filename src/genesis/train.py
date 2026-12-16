@@ -7,6 +7,7 @@ import sys
 
 from .action_delay import add_action_delay_argument, apply_action_delay_argument
 from .config import FRAMEWORK, env_kwargs, get_cfgs
+from .motor import add_actuator_delay_arguments, apply_actuator_delay_arguments
 from .observation_delay import add_obs_delay_substeps_argument, apply_obs_delay_substeps_argument
 from .tools.distributed import launch_training, training_workers
 from .terrains.stages import terrain_weights_at_iteration
@@ -43,6 +44,7 @@ def main(argv=None):
     add_resume_arguments(parser)
     add_randomization_arguments(parser, evaluation=False)
     add_action_delay_argument(parser)
+    add_actuator_delay_arguments(parser)
     add_obs_delay_substeps_argument(parser)
     parser.add_argument(
         "--obs-delay", action=argparse.BooleanOptionalAction, default=None,
@@ -98,6 +100,7 @@ def _train(args, parser, workers):
     configs["train_cfg"]["seed"] = args.seed
     apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
     apply_action_delay_argument(parser, configs["env_cfg"], args.action_delay_substeps)
+    apply_actuator_delay_arguments(parser, configs["env_cfg"], args)
     apply_obs_delay_substeps_argument(parser, configs["obs_cfg"], args.obs_delay_substeps)
     if args.obs_delay is not None:
         configs["obs_cfg"]["random_delay"] = args.obs_delay

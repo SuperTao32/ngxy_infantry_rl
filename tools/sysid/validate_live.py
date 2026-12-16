@@ -228,7 +228,7 @@ def plot_live(port, comparison, target, plt):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=TARGET_CHANNELS, required=True, help="固件当前发送的数据对象")
+    parser.add_argument("--target", choices=("left_leg", "right_leg", "wheels"), required=True, help="固件当前发送的数据对象")
     parser.add_argument("--port", default=DEFAULT_PORT)
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     parser.add_argument("--params", type=Path, help="辨识脚本生成的 identified_params.npz")

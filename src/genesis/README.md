@@ -16,24 +16,40 @@
 提供 locomotion 奖励项。`reward_buffer.py` 只复用结算和累计逻辑；env、recovery、
 jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计。
 
-### 电机力矩响应
+### 策略应用延迟（Policy-to-Apply Delay）
 
-腿的位置 PD 和轮子的速度 P 用当前关节反馈计算目标力矩。限幅后按
-`力矩 += (目标力矩 − 力矩) × (1 − exp(−dt / T))` 更新，并直接施加到关节。
-`joint_torque_time_constant_s` 和 `wheel_torque_time_constant_s` 分别配置腿和轮的 `T`，单位为秒。
-新训练的默认值均为 `0.01`，是待实机辨识的初值。设为 `0` 或在旧存档中缺省时，对应电机组使用 Genesis 内置控制。
+`control_dt` 是策略周期，默认为 10 ms（100 Hz）。底层控制与物理子步都是 1 ms（1000 Hz），因此每次 `env.step(action)` 默认发布一条新动作并执行 10 个底层拍。
 
-`action_delay_substeps` 配置指令延迟的整数范围，含上下界，默认 `[2, 5]`。
-策略每 `control_dt` 更新一次，每拍包含 5 个物理子步。启用范围延迟时，每个子步为各环境的腿和轮分别采样，
-并用 `dt = control_dt / 5` 更新力矩。默认设置下 `[1, 2]` 为 2–4 ms，`[2, 4]` 为 4–8 ms，`[2, 2]` 为固定 4 ms。
-训练和评估可用 `--action-delay-substeps 1 2` 覆盖配置。`[0, 0]` 仍以物理子步更新力矩，目标立即生效。
-`simulate_action_latency` 设为 `False` 时，每控制拍直接使用当前动作。旧存档缺少范围且启用该开关时，仍延迟一个控制拍。
-复位时清除所选环境的指令历史和力矩状态。
+`simulate_action_latency` 默认开启，`action_delay_substeps` 默认为 `[3, 7]`。Actor 每发布一条动作，就为每个环境独立均匀采样一次整数延迟，含上下界。到期时底层同时读取该动作的腿和轮分量，并持续使用到下一条动作到期。若两条动作同时到期则使用较新的动作，迟到的旧动作不会覆盖已应用的新动作。`[5, 5]` 固定为 5 ms，`[0, 0]` 或关闭延迟时在第一底层拍应用。旧存档开启延迟但缺少范围时，沿用一个策略周期的延迟。 [动作队列](action_delay.py)
+
+### 执行器延迟（Actuator Delay）和力矩响应
+
+底层控制器每 1 ms 根据已应用的动作目标和当前关节反馈计算 `tau_ref`。腿使用位置 PD，轮使用速度 P。`FirstOrderDCMotor` 在内部延迟 `tau_ref`，然后乘以 `torque_scale`，按当前转速和力矩上限进行四象限限幅，再以 `tau_fdb += (限幅后的力矩 − tau_fdb) × (1 − exp(−dt / T))` 更新并施加力矩。纯延迟结束后的第一个可用底层拍开始更新力矩，非整毫秒的配置向上取整到下一拍。关节摩擦、阻尼和 armature 由机器人 MJCF 及物理求解器处理。 [电机实现](motor.py)
+
+下列为新训练的标称值，力矩和转速均以关节输出轴为基准。 [默认配置](config.py)
+
+| 参数 | 腿部关节 | 车轮 |
+| --- | --- | --- |
+| 执行器纯延迟 `*_actuator_delay_s` | 4.776 ms（5 拍） | 0.227 ms（1 拍） |
+| 力矩时间常数 `*_torque_time_constant_s` | 12 ms（0.012 s） | 3.6 ms（0.0036 s） |
+| 堵转力矩 `stall_torque_nm` | 40 N·m | 5.2008 N·m |
+| 空载转速 `no_load_speed_rpm` | 160 rpm | 约 596.4 rpm |
+| 电流对应的力矩上限 `*_force_limit` | 40 N·m | 5 N·m |
+| 力矩倍率 `torque_scale` | 1.0 | 1.0 |
+
+在 `env_cfg.joint_dc_motor` 和 `env_cfg.wheel_dc_motor` 中设置堵转力矩、空载转速和力矩倍率，可使用标量或按 `joint_names` / `wheel_names` 排列的逐关节数值。车轮参数按 15.76 的减速比折算，运行时将空载转速换算为 rad/s，也支持读取旧存档的 `no_load_speed_rad_s`。
+
+`joint_actuator_delay_s` 和 `wheel_actuator_delay_s` 可分别设置。时间常数为 `0` 时，延迟到期后直接施加限幅后的力矩。纯延迟和时间常数都为 `0` 且未配置直流电机参数时，该组使用 Genesis 内置控制。旧存档缺少纯延迟字段时默认为 `0`。
+
+例如，策略应用延迟为 4 拍、执行器纯延迟为 3 ms 时，`t=0` 发布的动作在 `t=4 ms` 进入底层控制器，对应 `tau_ref` 在 `t=7 ms` 开始影响 `tau_fdb`。复位时清空所选环境的动作队列和参考力矩历史，并将输出力矩归零。
+
+- 新训练和默认续训使用当前环境配置。续训时可用 `--resume-config saved` 读取存档中的环境配置。 [训练入口](train.py)
+- 手动与自动评估及 Actor Probe 默认使用 checkpoint 同目录的 `cfgs.pkl`。训练、评估和 Actor Probe 均可用 `--action-delay-substeps MIN MAX` 设置策略延迟，并用 `--joint-actuator-delay-s` 和 `--wheel-actuator-delay-s` 分别覆盖执行器延迟。 [评估入口](eval.py) · [Actor Probe](../../tools/actor_probe/README.md)
 
 ### 随机观测延迟
 
-`obs_cfg.obs_delay_substeps` 配置 actor 观测延迟的整数范围，含上下界，默认 `[1, 2]`。
-每个环境每个控制周期独立均匀采样，读取对应物理子步的完整观测。默认物理子步为 2 ms，`[1, 2]` 对应 2 或 4 ms，`[1, 1]` 固定为 2 ms。
+`obs_cfg.obs_delay_substeps` 配置 actor 观测延迟的整数范围，含上下界，默认 `[0, 0]`。
+每个环境每个控制周期独立均匀采样，读取对应物理步的完整观测。按默认物理步长，`[1, 2]` 对应 1 或 2 ms，`[2, 2]` 固定为 2 ms。
 训练默认关闭，可将 `obs_cfg.random_delay` 设为 `True`，或使用 `--obs-delay-substeps 1 2` 同时配置范围并开启。
 `--obs-delay` 使用配置范围，`--no-obs-delay` 显式关闭。复位时用新回合的初始观测填充历史，critic 和 `src.genesis.eval` 使用当前拍观测。
 ToF 与配置了后端延迟的 IMU 保留原有采样周期，子步观测采用当时最近发布的读数。
@@ -58,10 +74,12 @@ Genesis 训练、评估、悬挂调试与 `tools/sysid/` 的左右腿辨识共�
 ### 悬挂调试
 
 运行 `.venv/bin/python -m src.genesis.show`，基座固定在距地面 1 m 处，关节从 MJCF 的默认姿态开始。面板中的重置按钮恢复该姿态和初始电机目标。
+悬挂调试读取训练配置中的控制增益和固定力矩上限，面板目标通过 Genesis 内置的位置、速度或力矩接口直接下发。 [悬挂调试实现](show.py)
 
 ### SysID 离线回放与调参
 
 左腿、右腿和双轮都使用辨识时的 MuJoCo 模型回放。命令、CSV 格式和交互控件见 [SysID 回放说明](../../tools/sysid/SERIAL_README.md#回放闭环日志)。
+单电机辨识将结果写入 `identified_params.yaml`。按电机组将 `actuator.delay_s` 填入 `*_actuator_delay_s`、`actuator.time_constant` 填入 `*_torque_time_constant_s`、`actuator.torque_scale` 填入 `*_dc_motor.torque_scale`。实车策略延迟单独用 Actor 发布和底层读取的时间戳差标定。 [单电机辨识](../../tools/sysid/single_motor/README.md)
 
 ### Terrain cross 越障
 
@@ -380,13 +398,14 @@ eval 的可视化窗口支持方向键控制速度/转向、PgUp/PgDn 调整高�
 完成起身后自动回到 locomotion；特殊地形两种复位都使用其默认姿态和出生配置。`Enter` 重新聚焦机器人。
 
 当前框架标记为 `ngxy_infantry_v1`，checkpoint 的环境状态保存在 `infos.infantry_env`。
-评估、续训和 ONNX 导出读取 checkpoint 同目录的 `cfgs.pkl`。`--load-weight` 可用新策略的
-actor/critic 权重及归一化统计启动新训练，优化器和课程从头开始。
+评估、续训和 ONNX 导出读取 checkpoint 同目录的 `cfgs.pkl`。
+`--load-weight` 加载 checkpoint 的 actor/critic 权重及归一化统计，按当前配置启动新训练，优化器和课程从头开始。
 由 `cfgs.pkl` 识别的旧固定缩放策略会在加载前报错。
 
 部署时按 `WheelLegInfantryEnv._update_observations` 的顺序构建 actor 输入。IMU、关节、车轮、腿长和
 速度/偏航/高度指令使用原单位，归一化由 checkpoint 中的 `obs_normalization` 完成。导出的 ONNX
-包含这组统计。GRU 部署时每步将 `h_out` 传给下一步的 `h_in`，首次推理及回合重置时清零。
+包含这组统计并输出策略动作。仿真中的动作延迟和力矩响应由环境处理。
+GRU 部署时每步将 `h_out` 传给下一步的 `h_in`，首次推理及回合重置时清零。
 
 ```bash
 python tools/export_onnx.py --exp-name wheel_leg_infantry

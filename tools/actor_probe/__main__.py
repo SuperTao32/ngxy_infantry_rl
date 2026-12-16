@@ -18,6 +18,7 @@ import torch
 
 from src.genesis.action_delay import add_action_delay_argument, apply_action_delay_argument
 from src.genesis.config import FRAMEWORK, env_kwargs, get_env_cfg
+from src.genesis.motor import ACTUATOR_DELAY_KEYS, add_actuator_delay_arguments, apply_actuator_delay_arguments
 from src.genesis.observation_delay import add_obs_delay_substeps_argument, apply_obs_delay_substeps_argument
 from src.genesis.robust.randomization_config import apply_randomization_arguments
 from src.genesis.tasks.recovery.reset_pose import RESET_POSE_DIR
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
 
 NGXY_POSE_DIR = RESET_POSE_DIR / "ngxy_infantry_v1"
 TORQUE_TIME_CONSTANTS = ("joint_torque_time_constant_s", "wheel_torque_time_constant_s")
+DC_MOTOR_CONFIGS = ("joint_dc_motor", "wheel_dc_motor")
+TORQUE_RESPONSE_VALUES = (*TORQUE_TIME_CONSTANTS, *ACTUATOR_DELAY_KEYS)
 
 
 @dataclass(frozen=True)
@@ -94,11 +97,11 @@ class ProbeSession:
         self._step_torques = None
         self._plot_lock = Lock()
         self._plot_history = deque(maxlen=ceil(self.plot_window_s / env.dt) + 1)
-        self._torque_time_constants = {key: float(env.env_cfg.get(key, 0.0)) for key in TORQUE_TIME_CONSTANTS}
-        torque_model_enabled = any(self._torque_time_constants.values())
-        if not torque_model_enabled:
-            defaults = get_env_cfg()
-            self._torque_time_constants = {key: defaults[key] for key in TORQUE_TIME_CONSTANTS}
+        torque_model_enabled = any(env.env_cfg.get(key) is not None for key in DC_MOTOR_CONFIGS) or any(
+            float(env.env_cfg.get(key, 0.0)) for key in TORQUE_RESPONSE_VALUES
+        )
+        motor_cfg = env.env_cfg if torque_model_enabled else get_env_cfg()
+        self._torque_response_cfg = {key: motor_cfg[key] for key in (*TORQUE_RESPONSE_VALUES, *DC_MOTOR_CONFIGS) if key in motor_cfg}
         self.simulation_options = {
             "action_delay": env.env_cfg["simulate_action_latency"],
             "obs_delay": False,
@@ -117,10 +120,9 @@ class ProbeSession:
         torque_changed = previous.get("motor_torque_model") != options["motor_torque_model"]
         if action_changed:
             self.env._configure_action_delay({**self.env.env_cfg, "simulate_action_latency": options["action_delay"]})
-        if action_changed or torque_changed:
-            constants = self._torque_time_constants if options["motor_torque_model"] else dict.fromkeys(TORQUE_TIME_CONSTANTS, 0.0)
-            self.env._configure_torque_response(constants)
         if torque_changed:
+            motor_cfg = self._torque_response_cfg if options["motor_torque_model"] else {}
+            self.env._configure_torque_response(motor_cfg)
             self.env.joint_motor_torque.zero_()
             self.env.wheel_motor_torque.zero_()
         if previous.get("obs_delay") != options["obs_delay"]:
@@ -270,6 +272,7 @@ def parse_args(argv):
             help=f"覆盖 {label} 开关，默认沿用 checkpoint 配置",
         )
     add_action_delay_argument(parser)
+    add_actuator_delay_arguments(parser)
     add_obs_delay_substeps_argument(parser)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--reset-pose", choices=tuple(templates), help="启动时使用指定的新车复位模板")
@@ -326,6 +329,7 @@ def main(argv=None):
     configs["env_cfg"]["terrain"] = default_terrain_cfg("plane")
     configs["env_cfg"]["show_FPS"] = False
     apply_action_delay_argument(parser, configs["env_cfg"], args.action_delay_substeps)
+    apply_actuator_delay_arguments(parser, configs["env_cfg"], args)
     apply_obs_delay_substeps_argument(parser, configs["obs_cfg"], args.obs_delay_substeps)
     args.domain_rand = args.sensor_noise = args.wheel_slip = False
     apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
