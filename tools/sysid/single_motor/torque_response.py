@@ -3,7 +3,7 @@
 import numpy as np
 from scipy.optimize import least_squares
 
-from tools.sysid.single_motor.optimization import FitParameters, optimizer_method, run_population
+from tools.sysid.optimization import FitParameters, optimizer_method, run_population
 
 
 PARAMETERS = ("time_constant", "torque_scale", "delay_s")

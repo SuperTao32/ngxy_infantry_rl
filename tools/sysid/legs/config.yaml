@@ -1,0 +1,24 @@
+target: right_leg      # left_leg 或 right_leg
+model: assets/robot/ngxy_infantry_v1/mjcf/right_leg_no_gas_spring.xml
+
+datasets:
+  train: [logs/right_leg_no_gs/ang0.csv, logs/right_leg_no_gs/len0.csv]           # 例如 [logs/sysid/leg_chirp.csv]
+  validation: []      # 另一次采集的 CSV
+
+control_dt: 0.001     # 实车控制周期，单位 s
+log_dt: 0.002         # 日志周期，逐拍记录时与 control_dt 一致
+control:
+  kp: 50.0
+  kd: 2.0
+  effort_limit: 40.0  # 实车关节侧力矩限幅，单位 N·m
+  stall_torque_nm: 40.0
+  no_load_speed_rad_s: 16.7551608191  # 160 rpm，关节输出轴侧
+  torque_scale: 1.0
+  time_constant_s: 0.012
+
+parameters:
+  armature: [0.001, 0.1]
+  damping: [0.0, 1.0]
+  friction: [0.0, 3.0]
+  delay_steps: [0, 10]
+  encoder_bias: [-1.0, 1.0]

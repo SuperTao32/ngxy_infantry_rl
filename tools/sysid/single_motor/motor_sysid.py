@@ -16,8 +16,8 @@ import yaml
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if not __package__:
     sys.path.insert(0, str(PROJECT_ROOT))
-from tools.sysid.record_serial import SINGLE_MOTOR_FIELDS
-from tools.sysid.single_motor.optimization import FitParameters, configure_optimizer, optimizer_method, run_population
+from tools.sysid.optimization import FitParameters, configure_optimizer, optimizer_method, run_population
+from tools.sysid.targets import RESULTS_DIR, SINGLE_MOTOR_FIELDS
 
 
 PARAM_NAMES = ("armature", "damping", "frictionloss", "time_constant")
@@ -384,9 +384,9 @@ def evaluate(config, params, output_dir, datasets):
     return metrics
 
 
-def load_config(path, ideal=False, device=None, *, torque_response=False):
-    with path.open(encoding="utf-8") as stream:
-        config = yaml.safe_load(stream)
+def load_config(path, ideal=False, device=None, *, torque_response=False, config=None):
+    if config is None:
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(config, dict):
         raise ValueError("configuration must be a YAML mapping")
     fit = config.get("fit", {})
@@ -442,7 +442,10 @@ def load_datasets(path, config, *, require_training_torque=False):
         for experiment in config["datasets"].get(split, []):
             filename = Path(experiment["file"]).expanduser()
             candidate = path.parent / filename
-            filename = candidate if candidate.exists() or not filename.exists() else filename
+            if candidate.exists():
+                filename = candidate
+            elif not filename.exists():
+                filename = PROJECT_ROOT / filename
             dataset = load_dataset(
                 filename, experiment["load_inertia"], simulation["physics_dt"], max_gap_s=max_gap,
                 timestamp_unit=experiment.get("timestamp_unit"), initial_torque=experiment.get("initial_torque"),
@@ -465,38 +468,24 @@ def write_fit_results(output_dir, result, metrics):
     print(yaml.safe_dump(result, sort_keys=False))
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.yaml"))
-    parser.add_argument("--output", type=Path, help="输出目录")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--ideal", action="store_true", help="关闭一阶力矩响应，用于对照")
-    mode.add_argument("--torque-response", action="store_true", help="用实测转速和力矩拟合增益、一阶响应及等效延迟")
-    parser.add_argument("--fit-until-s", type=float, help="力矩响应模式下只拟合此时刻以前的样本，其余用于验证")
-    parser.add_argument("--device", help="覆盖 optimizer.device，可用 cpu、cuda 或 cuda:N")
-    args = parser.parse_args(argv)
+def run(config, datasets, *, output=None, fit_until_s=None):
+    fit_mode = config["fit_mode"]
+    if fit_until_s is not None and fit_mode != "torque_response":
+        raise ValueError("fit_until_s 仅用于 torque_response 模式")
+    out = output if output is not None else RESULTS_DIR / "single_motor"
+    if output is None and fit_mode == "torque_response":
+        out /= "torque_response"
+    out.mkdir(parents=True, exist_ok=True)
+    if fit_mode == "torque_response":
+        from tools.sysid.single_motor.torque_response import fit_and_report
 
-    try:
-        config, datasets = load_config(args.config, args.ideal, args.device, torque_response=args.torque_response)
-        fit_mode = config["fit_mode"]
-        if args.fit_until_s is not None and fit_mode != "torque_response":
-            parser.error("--fit-until-s 仅用于 torque_response 模式")
-        out = args.output or PROJECT_ROOT / "tools/sysid/results/single_motor"
-        if args.output is None and fit_mode == "torque_response":
-            out /= "torque_response"
-        out.mkdir(parents=True, exist_ok=True)
-        if fit_mode == "torque_response":
-            from tools.sysid.single_motor.torque_response import fit_and_report
+        result, metrics = fit_and_report(config, datasets, out, fit_until_s=fit_until_s)
+        write_fit_results(out, result, metrics)
+        print(f"[done] {out}")
+        return
 
-            result, metrics = fit_and_report(config, datasets, out, fit_until_s=args.fit_until_s)
-            write_fit_results(out, result, metrics)
-            print(f"[done] {out}")
-            return
-        params, loss, history = optimize(config, fit_mode == "ideal", out, datasets["train"])
-        metrics = evaluate(config, params, out, datasets)
-    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
-        parser.exit(1, f"辨识失败：{exc}\n")
-
+    params, loss, history = optimize(config, fit_mode == "ideal", out, datasets["train"])
+    metrics = evaluate(config, params, out, datasets)
     motor = config["motor"].copy()
     if len(params) > 4:
         motor["torque_scale"] = float(params[4])
@@ -522,6 +511,27 @@ def main(argv=None):
     ax.grid(alpha=0.3)
     figure.savefig(out / "loss_curve.png", dpi=140)
     print(f"[done] {out}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.yaml"), help="单电机辨识 YAML 配置")
+    parser.add_argument("--output", type=Path, help="输出目录")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ideal", action="store_true", help="关闭一阶力矩响应，用于对照")
+    mode.add_argument("--torque-response", action="store_true", help="用实测转速和力矩拟合增益、一阶响应及等效延迟")
+    parser.add_argument("--fit-until-s", type=float, help="力矩响应模式下只拟合此时刻以前的样本，其余用于验证")
+    parser.add_argument("--device", help="覆盖 optimizer.device，可用 cpu、cuda 或 cuda:N")
+    args = parser.parse_args(argv)
+
+    try:
+        config, datasets = load_config(args.config, args.ideal, args.device, torque_response=args.torque_response)
+        output = args.output
+        if output is None and "output" in config:
+            output = PROJECT_ROOT / config["output"]
+        run(config, datasets, output=output, fit_until_s=args.fit_until_s)
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
+        parser.exit(1, f"辨识失败：{exc}\n")
 
 
 if __name__ == "__main__":

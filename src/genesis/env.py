@@ -121,6 +121,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.resample_step = max(1, math.ceil(self.env_cfg["resampling_time_s"] / self.dt))
         self.actions = torch.zeros((self.num_envs, self.num_actions), dtype=gs.tc_float, device=self.device)
         self.last_actions = torch.zeros_like(self.actions)
+        self.second_last_actions = torch.zeros_like(self.actions)
+        self.action_history_steps = torch.zeros(self.num_envs, dtype=gs.tc_int, device=self.device)
         self._configure_action_delay(env_cfg)
         self.max_episode_length = math.ceil(env_cfg["episode_length_s"] / self.dt)
 
@@ -554,9 +556,11 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.global_step += 1
 
         ########### 执行动作 ###########
-        # 接收下一拍动作时再推进历史；重复读取/组装观测不能改变两拍动作。
+        # 动作历史只在收到新的策略输出时推进。
+        self.second_last_actions.copy_(self.last_actions)
         self.last_actions.copy_(self.actions)
         self.actions.copy_(actions)
+        self.action_history_steps.add_(1)
         self._step_control(after_motor_control)
 
         ########### 更新buffer ###########
@@ -928,7 +932,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         for name in (
             "imu_lin_acc", "true_imu_lin_acc", "joint_vel", "wheel_vel", "gas_spring_force",
             "wheel_contact", "wheel_normal_force", "wheel_tangential_force", "base_contact", "alive_gate",
-            "tilt_out_steps", "base_contact_steps", "actions", "last_actions", "target_wheel_vel", "episode_length_buf",
+            "tilt_out_steps", "base_contact_steps", "target_wheel_vel", "episode_length_buf",
+            "actions", "last_actions", "second_last_actions", "action_history_steps",
         ):
             getattr(self, name)[reset_env_ids] = 0
 

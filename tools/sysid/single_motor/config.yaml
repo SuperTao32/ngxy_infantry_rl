@@ -22,7 +22,7 @@ fit:
       torque_scale: 1.0
     optimizer:
       method: differential_evolution  # differential_evolution 或 cma_es
-      device: cuda                    # cpu、cuda 或 cuda:N
+      device: cpu                     # cpu、cuda 或 cuda:N
       population_size: 512
       max_iterations: 300
       seed: 42
@@ -34,12 +34,10 @@ fit:
       torque_scale: [0.1, 3.0]
       delay_s: [0.0, 0.05]            # s
     optimizer:
-      method: cma_es          # least_squares、differential_evolution 或 cma_es
-      max_nfev: 300                  # 每次最小二乘搜索允许的最大函数求值次数
-      delay_starts: 6                # 延迟参与拟合时的最小二乘初值数量
-      # population_size: 32         # 种群优化器在 CPU 上使用
-      # max_iterations: 300
-      # seed: 42
+      method: cma_es
+      population_size: 32
+      max_iterations: 300
+      seed: 42
     # fit_until_s: 2.0              # 各训练日志从此时刻起用于验证
 
 loss:
@@ -54,13 +52,9 @@ loss:
     torque: 10.0
 
 datasets:
-  # 路径相对本 YAML 文件。附加载荷填在日志测量轴侧的等效转动惯量，单位 kg·m²。
-  train:
-    - file: logs/single_motor/unloaded_chirp4.csv
-      load_inertia: 0.0
-    # - file: logs/single_motor/unloaded_chirp_3508_2.csv
-    #   load_inertia: 0.0
-    # - file: logs/single_motor/unloaded_chirp_3508_3.csv
-    #   load_inertia: 0.0
-
-  validation: []  # 使用与 train 相同的条目格式，放入独立采集的日志。
+  # 填写项目根目录下的日志路径。load_inertia 为日志测量轴侧的附加载荷惯量，单位 kg·m²。
+  # train:
+  #   - file: logs/single_motor/unloaded_chirp.csv
+  #     load_inertia: 0.0
+  train: []
+  validation: []

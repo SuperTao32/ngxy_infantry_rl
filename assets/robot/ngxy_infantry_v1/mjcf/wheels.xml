@@ -8,7 +8,7 @@
            damping="0" frictionloss="0.023" armature="0.001" />
     <geom contype="0" conaffinity="0" group="1" density="0"
           rgba="0.792157 0.819608 0.933333 1" />
-    <motor gear="1" forcelimited="true" forcerange="-5 5" />
+    <motor gear="1" forcelimited="true" forcerange="-5.2 5.2" />
   </default>
 
   <asset>
@@ -40,7 +40,7 @@
     </body>
   </worldbody>
 
-  <!-- ctrl 直接输入轮轴力矩 [N·m]，限幅为 ±5 N·m。 -->
+  <!-- ctrl 直接输入轮轴力矩 [N·m]，限幅为 ±5.2 N·m。 -->
   <actuator>
     <motor name="left_wheel_joint_ctrl" joint="left_wheel_joint" />
     <motor name="right_wheel_joint_ctrl" joint="right_wheel_joint" />

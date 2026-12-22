@@ -7,7 +7,12 @@ from datetime import datetime
 import math
 from pathlib import Path
 import struct
+import sys
 import time
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.sysid.targets import LEG_CHANNELS, SINGLE_MOTOR_FIELDS, TARGET_CHANNELS, WHEEL_CHANNELS
 
 PAYLOAD = struct.Struct("<I6f")
 DEFAULT_DATA_LEN = PAYLOAD.size
@@ -15,14 +20,7 @@ DEFAULT_PORT = "/dev/ttyUSB0"
 DEFAULT_BAUD = 921600
 SAMPLE_RATE_HZ = 500
 SINGLE_MOTOR_SAMPLE_RATE_HZ = 1000
-LEG_CHANNELS = ("front", "rear")
-TARGET_CHANNELS = {
-    "left_leg": LEG_CHANNELS,
-    "right_leg": LEG_CHANNELS,
-    "wheels": ("left", "right"),
-    "motor": ("motor",),
-}
-SINGLE_MOTOR_FIELDS = ("timestamp", "tau_ref", "q_fdb", "dq_fdb", "tau_fdb")
+SERIAL_TARGET_CHANNELS = TARGET_CHANNELS | {"motor": ("motor",)}
 SINGLE_MOTOR_DATA_LEN = struct.calcsize("<I4f")
 
 
@@ -120,7 +118,7 @@ class FrameDecoder:
 
 class CsvRecorder(FrameDecoder):
     def __init__(self, output, data_len=None, *, channels=LEG_CHANNELS, single_motor=False):
-        self.single_motor = single_motor or channels == TARGET_CHANNELS["motor"]
+        self.single_motor = single_motor or channels == SERIAL_TARGET_CHANNELS["motor"]
         data_len = capture_data_len(data_len, single_motor=self.single_motor)
         super().__init__(self.write_frame, data_len)
         self.writer = csv.writer(output)
@@ -129,7 +127,7 @@ class CsvRecorder(FrameDecoder):
             return
         if data_len == DEFAULT_DATA_LEN:
             channels = tuple(channels)
-            reference = "ref_dq" if channels == TARGET_CHANNELS["wheels"] else "ref_q"
+            reference = "ref_dq" if channels == WHEEL_CHANNELS else "ref_q"
             columns = [f"{quantity}_{channel}" for quantity in (reference, "q", "dq") for channel in channels]
         else:
             columns = [f"value_{i}" for i in range(data_len // 4 - 1)]
@@ -163,7 +161,7 @@ def receive(port, output, recorder):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=(*TARGET_CHANNELS, "single_motor"), help="采集对象，决定文件名前缀、列名和时间单位")
+    parser.add_argument("--target", choices=(*SERIAL_TARGET_CHANNELS, "single_motor"), help="采集对象，决定文件名前缀、列名和时间单位")
     parser.add_argument("--port", default=DEFAULT_PORT, help="串口，例如 /dev/ttyUSB0 或 COM3")
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD, help="波特率，默认 921600")
     parser.add_argument("--data-len", type=int, help="固件 config.data_len，单电机默认 20，其余模式默认 28")
@@ -176,7 +174,7 @@ def main(argv=None):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         out = Path("logs/sysid") / f"{prefix}_{timestamp}.csv"
     target = "motor" if args.target == "single_motor" else args.target
-    channels = TARGET_CHANNELS.get(target, LEG_CHANNELS)
+    channels = SERIAL_TARGET_CHANNELS.get(target, LEG_CHANNELS)
     single_motor = target == "motor"
     try:
         data_len = capture_data_len(args.data_len, single_motor=single_motor)

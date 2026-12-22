@@ -191,7 +191,8 @@ class ActorProbePose:
         env.leg_angle.copy_(compute_leg_angle(env.joint_pos, env.leg_front_joint_indices, env.leg_rear_joint_indices))
         env.target_joint_pos.copy_(env.joint_pos)
         for name in (
-            "base_lin_vel", "base_ang_vel", "joint_vel", "wheel_vel", "actions", "last_actions", "target_wheel_vel",
+            "base_lin_vel", "base_ang_vel", "joint_vel", "wheel_vel", "target_wheel_vel",
+            "actions", "last_actions", "second_last_actions", "action_history_steps",
             "gas_spring_force", "wheel_contact", "wheel_normal_force", "wheel_tangential_force", "base_contact",
         ):
             getattr(env, name).zero_()

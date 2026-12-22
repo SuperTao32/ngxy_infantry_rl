@@ -46,11 +46,13 @@ class Snapshot:
     frame: ActorProbeFrame
     torque_output_enabled: bool = True
     simulation_options: dict[str, bool] = field(default_factory=dict)
+    leg_motor_bias: dict[str, float] = field(default_factory=dict)
 
     def csv_row(self):
         row = {
             "step": self.step, "sim_time_s": self.time_s, "mode": "preview" if self.preview else "step",
             "torque_output_enabled": self.torque_output_enabled, **self.simulation_options, **self.pose,
+            **{f"leg_motor_bias_{name}_rad": value for name, value in self.leg_motor_bias.items()},
         }
         for obs in self.frame.observations:
             key = f"obs_{obs.index:03d}_{obs.name}"
@@ -90,6 +92,7 @@ class ProbeSession:
         self.torque_output_enabled = torque_output_enabled
         self.motor_dof_indices = torch.cat((env.joints_dof_idx, env.wheels_dof_idx))
         self.zero_motor_torque = env.joint_pos.new_zeros((env.num_envs, self.motor_dof_indices.numel()))
+        self.leg_motor_bias = dict.fromkeys(env.env_cfg["joint_names"], 0.0)
         self.steps = 0
         self.error = ""
         self.visual_dirty = True
@@ -156,6 +159,11 @@ class ProbeSession:
         self.env._update_observations()
         self.command = tuple(command)
 
+    def set_leg_motor_bias(self, changes):
+        values = {**self.leg_motor_bias, **changes}
+        self.env.domain_rand.set_fixed_motor_offsets(tuple(values.values()))
+        self.leg_motor_bias = values
+
     def _sample_motor_torques(self):
         if not self.torque_output_enabled:
             self.env.robot.control_dofs_force(self.zero_motor_torque, self.motor_dof_indices)
@@ -181,7 +189,7 @@ class ProbeSession:
             self.steps += 1
         snapshot = Snapshot(
             step, step * self.env.dt, not advance, pose, frame,
-            torque_output_enabled=self.torque_output_enabled, simulation_options=self.simulation_options,
+            torque_output_enabled=self.torque_output_enabled, simulation_options=self.simulation_options, leg_motor_bias=self.leg_motor_bias,
         )
         self.snapshot = snapshot
         imu = {row.name: row.physical for row in frame.observations if row.name.partition(".")[0] in IMU_UNITS}
@@ -231,11 +239,17 @@ class ProbeSession:
                     name, enabled = value
                     self.configure_simulation({**self.simulation_options, name: enabled})
                     preview = True
+                elif request == "leg_motor_bias":
+                    self.set_leg_motor_bias(value)
+                    self.error = ""
+                    preview = True
             except ValueError as exc:
                 self.error = str(exc)
                 if request == "pose":
                     # 通知面板恢复为最近一次应用成功的数值。
                     self.editor_pose = self.editor_pose.copy()
+                elif request == "leg_motor_bias":
+                    self.leg_motor_bias = self.leg_motor_bias.copy()
 
         if self.running:
             self.sample(advance=True)

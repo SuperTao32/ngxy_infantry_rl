@@ -51,6 +51,8 @@ def get_cfg(*, standing_height_m=0.22, pose_sources=None):
             "tracking_ang_vel": -3.0,
             "leg_action_rate": -5.0,
             "wheel_action_rate": -20.0,
+            "leg_action_acc": -0.05,
+            "wheel_action_acc": -0.5,
             "leg_symmetry": -5.0,
             "wheel_airborne": -5.0,
             "airborne_wheel_vel": -0.001,
