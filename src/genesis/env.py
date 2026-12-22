@@ -29,7 +29,6 @@ from assets.robot.gas_spring import (
 
 from .action_delay import PolicyActionQueue, resolve_action_delay_substeps
 from .curriculum import CurriculumManager
-from .motor import FirstOrderDCMotor
 from .observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS, ObservationDelay
 from .sensors.base_contact import BaseContactRegions
 from .sensors.substep_imu import read_substep_imu
@@ -1033,10 +1032,9 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             dc_cfg = env_cfg.get(f"{group}_dc_motor")
             time_constant_s = float(env_cfg.get(f"{group}_torque_time_constant_s", 0.0))
             delay_s = float(env_cfg.get(f"{group}_actuator_delay_s", 0.0))
-            motor = None
-            if dc_cfg is not None or time_constant_s != 0.0 or delay_s != 0.0:
-                motor = FirstOrderDCMotor(torque, dt=LOW_LEVEL_DT, time_constant_s=time_constant_s, delay_s=delay_s, dc_motor=dc_cfg)
-            motors.append(motor)
+            motors.append(self.domain_rand.create_actuator(
+                group, torque, dt=LOW_LEVEL_DT, time_constant_s=time_constant_s, delay_s=delay_s, dc_motor=dc_cfg,
+            ))
         self._joint_motor, self._wheel_motor = motors
 
     def _set_motor_targets(self, actions):

@@ -7,11 +7,13 @@ import torch
 
 from assets.robot.gas_spring import GAS_SPRING_COMPONENT_JOINT_NAMES
 
+from ..motor import FirstOrderDCMotor
+
 
 GAIN_NAMES = ("joint_kp", "joint_kd", "wheel_kd")
 MOTOR_NAMES = (*GAIN_NAMES, "joint_force_limit", "wheel_force_limit")
 SPRING_NAMES = ("preload_force", "stiffness", "quadratic_stiffness", "damping")
-EXTENDED_GROUPS = ("base_mass", "com_displacement", "motor_strength", "motor_offset", "gas_spring", "passive_joints", "push")
+EXTENDED_GROUPS = ("base_mass", "com_displacement", "motor_strength", "motor_offset", "actuator_response", "gas_spring", "passive_joints", "push")
 
 
 def default_push_cfg():
@@ -37,6 +39,14 @@ def default_dynamics_randomization_cfg(*, enabled=False):
         "com_displacement": {"enabled": True, "displacement_range": [-0.02, 0.02]},  # m, xyz 独立
         "motor_strength": {"enabled": True, "ratio_range": [0.9, 1.1]},
         "motor_offset": {"enabled": True, "offset_range": [-0.03, 0.03]},  # rad, 仅腿部位置控制
+        "actuator_response": {
+            "enabled": True,
+            # 延迟偏移以秒计，叠加后下限为 0；时间常数按标称值的倍率采样。
+            "joint_delay_offset_range_s": [-0.001, 0.001],
+            "wheel_delay_offset_range_s": [-0.002, 0.002],
+            "joint_time_constant_ratio_range": [0.8, 1.2],
+            "wheel_time_constant_ratio_range": [0.8, 1.2],
+        },
         "passive_joints": {
             "enabled": True,
             "frictionloss_range": [0.001, 0.05],  # 被动铰链库仑摩擦，N·m
@@ -92,6 +102,10 @@ class DynamicsRandomizationManager:
         self._validate_range(self.config["com_displacement"]["displacement_range"], "com_displacement.displacement_range", positive=False)
         self._validate_range(self.config["motor_offset"]["offset_range"], "motor_offset.offset_range", positive=False)
         self._validate_range(self.config["motor_strength"]["ratio_range"], "motor_strength.ratio_range")
+        self._actuators = {}
+        for key, limits in self.config["actuator_response"].items():
+            if key != "enabled":
+                self._validate_range(limits, f"actuator_response.{key}", positive=key.endswith("ratio_range"))
         for name in SPRING_NAMES:
             self._validate_range(self.config["gas_spring"][f"{name}_range"], f"gas_spring.{name}_range")
         self._validate_passive_config()
@@ -166,6 +180,20 @@ class DynamicsRandomizationManager:
         self._bind_passive_joints(passive_joint_names, passive_indices, num_envs, reference)
         self.push.bind(solver=robot.solver, links={} if push_links is None else push_links,
                        dt=dt, num_envs=num_envs, reference=reference)
+
+    def create_actuator(self, group, torque, *, dt, time_constant_s, delay_s, dc_motor):
+        max_delay_s = None
+        if self.actuator_response_enabled:
+            upper_offset = self.config["actuator_response"][f"{group}_delay_offset_range_s"][1]
+            max_delay_s = delay_s + max(0.0, upper_offset)
+        elif dc_motor is None and time_constant_s == 0.0 and delay_s == 0.0:
+            return None
+        motor = FirstOrderDCMotor(
+            torque, dt=dt, time_constant_s=time_constant_s, delay_s=delay_s, dc_motor=dc_motor, max_delay_s=max_delay_s,
+        )
+        if self.actuator_response_enabled:
+            self._actuators[group] = motor
+        return motor
 
     def _bind_passive_joints(self, names, indices, num_envs, reference):
         self.passive_joint_names = tuple(names)
@@ -299,6 +327,14 @@ class DynamicsRandomizationManager:
             scales[env_ids] = self._sample_scaled(self.config["motor_gains"][f"{name}_range"], scales[env_ids], nominal=1.0)
         for name in MOTOR_NAMES if self.motor_strength_enabled else self.randomized_gains:
             self._write_motor_param(name, env_ids)
+        if self._actuators:
+            # 用双精度计算延迟，避免整数拍边界受单精度舍入影响。
+            reference = self.episode_strength[env_ids].double()
+            cfg = self.config["actuator_response"]
+            for group, motor in self._actuators.items():
+                offset = self._sample_scaled(cfg[f"{group}_delay_offset_range_s"], reference, nominal=0.0)
+                ratio = self._sample_scaled(cfg[f"{group}_time_constant_ratio_range"], reference, nominal=1.0)
+                motor.set_response(env_ids, delay_s=(motor.delay_s + offset).clamp_min_(0.0), time_constant_s=motor.time_constant_s * ratio)
 
     def set_fixed_motor_offsets(self, offsets):
         """为各腿电机设置固定的目标角偏置（rad），物理 reset 时保留。"""
