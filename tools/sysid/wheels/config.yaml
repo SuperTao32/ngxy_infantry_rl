@@ -1,0 +1,21 @@
+target: wheels
+
+datasets:
+  train: []           # 例如 [logs/sysid/wheels_chirp.csv]
+  validation: []
+
+control_dt: 0.001    # 实车轮速环周期，单位 s
+log_dt: 0.002        # 日志周期，逐拍记录时与 control_dt 一致
+control:
+  kd: 0.3
+  effort_limit: 5.2  # 实车轮轴侧力矩限幅，单位 N·m
+  stall_torque_nm: 5.2008            # 0.33 N·m × 15.76
+  no_load_speed_rad_s: 62.4597524191 # 9400 rpm ÷ 15.76 后换算到轮轴侧
+  torque_scale: 1.0
+  time_constant_s: 0.0036
+
+parameters:
+  armature: [0.0001, 0.02]
+  damping: [0.0, 0.05]
+  friction: [0.0, 0.25]
+  delay_steps: [0, 15]

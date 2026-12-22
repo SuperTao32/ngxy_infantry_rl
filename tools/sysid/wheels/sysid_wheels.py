@@ -11,7 +11,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import argparse
+from dataclasses import dataclass, replace
 from pathlib import Path
 import sys
 
@@ -21,12 +22,15 @@ import numpy as np
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(PROJECT_ROOT))
+if not __package__:
+    sys.path.insert(0, str(PROJECT_ROOT))
 from tools.sysid.filtering import align_sample_grid, lowpass
 from tools.sysid.fit_curves import save_fit_curves
+from tools.sysid.models import joint_modifier, load_suspended_spec
+from tools.sysid.targets import MODEL_DIR, RESULTS_DIR, active_joints, drive_actuators, reference_columns
 
-WHEEL_JOINTS = {side: f"{side}_wheel_joint" for side in ("left", "right")}
-WHEEL_ACTUATORS = {side: f"{joint}_ctrl" for side, joint in WHEEL_JOINTS.items()}
+WHEEL_JOINTS = active_joints("wheels")
+WHEEL_ACTUATORS = drive_actuators("wheels")
 JOINT_PARAMETER_FIELDS = {"damping": "damping", "friction": "frictionloss", "armature": "armature"}
 OBSERVATIONS = [
     (f"{joint}_qvel", sysid.SignalType.MjStateQVel)
@@ -66,44 +70,24 @@ class SysIDConfig:
     armature_max: float = 0.1
 
 
-# 在此填写包含参考轮速和实测运动数据的轨迹路径。
 CFG = SysIDConfig(
-    model=PROJECT_ROOT / "assets/robot/ngxy_infantry_v1/mjcf/wheels.xml",
-    data=(
-        PROJECT_ROOT / "logs/sysid/wheels_20261210_203439.csv",
-        PROJECT_ROOT / "logs/sysid/wheels_20261210_203911.csv",
-    ),
-    out=PROJECT_ROOT / "tools/sysid/results/wheels",
+    model=MODEL_DIR / "wheels.xml",
+    data=(),
+    out=RESULTS_DIR / "wheels",
     sample_rate_hz=500.0,
     timestamp_grid_tolerance_s=0.001,  # 串口日志的 MCU 时间戳以毫秒记录。
 )
 
 
 def load_wheel_spec(cfg: SysIDConfig, *, torque_control: bool = False) -> mujoco.MjSpec:
-    """加载双轮专用模型，配置使用参考轮速的反馈执行器。"""
-    spec = mujoco.MjSpec.from_file(str(cfg.model.resolve()))
-    # 确保导出的模型在结果目录中也能找到网格资源。
-    spec.meshdir = str((cfg.model.resolve().parent / spec.meshdir).resolve())
-    for name in WHEEL_ACTUATORS.values():
-        actuator = spec.actuator(name)
-        if actuator is None:
-            raise ValueError(f"模型中找不到轮轴执行器 {name}")
-        if torque_control:
-            actuator.set_to_motor()
-        else:
-            # 将关节速度反馈增益换算到执行器坐标，轮轴输出力矩仍按 wheel_kd 计算。
-            gear_squared = float(actuator.gear[0]) ** 2
-            if not gear_squared > 0:
-                raise ValueError(f"{name}: 速度控制需要非零的关节传动比")
-            actuator.set_to_velocity(kv=cfg.wheel_kd / gear_squared)
-    return spec
+    return load_suspended_spec("wheels", cfg.model, kd=None if torque_control else cfg.wheel_kd)
 
 
 def load_log(path: Path, model: mujoco.MjModel, cfg: SysIDConfig):
     """读取参考轮速和实测速度，并用首帧角度构造初始状态。"""
     raw = np.atleast_1d(np.genfromtxt(path, delimiter=",", names=True, dtype=float, encoding="utf-8-sig"))
     columns = raw.dtype.names or ()
-    input_columns = ("time", "ref_dq_left", "ref_dq_right")
+    input_columns = ("time", *reference_columns("wheels"))
     required = (*input_columns, *(f"q_{side}" for side in WHEEL_JOINTS))
     missing = [name for name in required if name not in columns]
     if missing:
@@ -148,17 +132,6 @@ def load_log(path: Path, model: mujoco.MjModel, cfg: SysIDConfig):
     return control, measured, state
 
 
-def set_joint_parameter(joint_name: str, attr: str):
-    def modifier(spec: mujoco.MjSpec, parameter: sysid.Parameter):
-        joint = spec.joint(joint_name)
-        value = float(parameter.value[0])
-        if attr == "damping" and isinstance(joint.damping, np.ndarray):
-            joint.damping[0] = value  # MuJoCo 3.10 中的线性阻尼系数。
-        else:
-            setattr(joint, attr, value)
-    return modifier
-
-
 def build_params(cfg: SysIDConfig, *, include_armature: bool = True) -> sysid.ParameterDict:
     params = sysid.ParameterDict()
     for quantity, attr in JOINT_PARAMETER_FIELDS.items():
@@ -171,14 +144,14 @@ def build_params(cfg: SysIDConfig, *, include_armature: bool = True) -> sysid.Pa
                 nominal=getattr(cfg, f"{name}0"),
                 min_value=0.0,
                 max_value=getattr(cfg, f"{quantity}_max"),
-                modifier=set_joint_parameter(joint, attr),
+                modifier=joint_modifier(joint, attr),
             ))
     return params
 
 
 def validate_config(cfg: SysIDConfig) -> None:
     if not cfg.data:
-        raise ValueError("CFG.data is empty; add measured wheel CSV paths")
+        raise ValueError("请通过 --data 指定至少一份 CSV 轨迹")
     for path in (cfg.model, *cfg.data):
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -260,5 +233,30 @@ def main(cfg: SysIDConfig = CFG) -> None:
     print(f"[done] {cfg.out}")
 
 
+def cli(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        from tools.sysid.pace import run_from_yaml
+
+        run_from_yaml(Path(__file__).with_name("config.yaml"), ("wheels",))
+        return
+
+    parser = argparse.ArgumentParser(description="无参数时按 config.yaml 拟合。以下为兼容旧 NPZ 辨识的选项。")
+    parser.add_argument("--data", nargs="+", type=Path, required=True, help="用于联合拟合的 CSV 文件")
+    parser.add_argument("--model", type=Path, default=CFG.model, help="双轮固定基座 MJCF")
+    parser.add_argument("--out", type=Path, default=CFG.out, help="输出目录")
+    parser.add_argument("--wheel-kd", type=float, default=CFG.wheel_kd, help="实车轮速反馈增益，默认 0.3 N·m·s/rad")
+    parser.add_argument("--sample-rate-hz", type=float, default=CFG.sample_rate_hz, help="CSV 采样频率，默认 500 Hz")
+    args = parser.parse_args(argv)
+    try:
+        if not np.isfinite(args.sample_rate_hz) or args.sample_rate_hz <= 0:
+            raise ValueError("sample_rate_hz 必须为有限正数")
+        tolerance = min(CFG.timestamp_grid_tolerance_s, 0.5 / args.sample_rate_hz)
+        main(replace(CFG, data=tuple(args.data), model=args.model, out=args.out, wheel_kd=args.wheel_kd,
+                     sample_rate_hz=args.sample_rate_hz, timestamp_grid_tolerance_s=tolerance))
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"SysID: {exc}\n")
+
+
 if __name__ == "__main__":
-    main()
+    cli()

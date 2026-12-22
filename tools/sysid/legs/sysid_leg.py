@@ -29,7 +29,6 @@ from pathlib import Path
 import sys
 
 import numpy as np
-from scipy.optimize import least_squares
 
 import mujoco
 from mujoco import sysid
@@ -39,10 +38,13 @@ from mujoco import sysid
 # ---------------------------------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(PROJECT_ROOT))
+if not __package__:
+    sys.path.insert(0, str(PROJECT_ROOT))
 from tools.sysid.filtering import align_sample_grid, lowpass
 from tools.sysid.fit_curves import save_fit_curves
-from tools.sysid.gas_spring import GAS_SPRING_FIT_NOMINALS, build_model_with_gas_springs, configure_gas_spring, gas_spring_modifier
+from tools.sysid.gas_spring import GAS_SPRING_FIT_NOMINALS, build_model_with_gas_springs, gas_spring_modifier
+from tools.sysid.models import joint_modifier, load_suspended_spec, make_leg_initial_state
+from tools.sysid.targets import MODEL_DIR, RESULTS_DIR, active_joints, drive_actuators, reference_columns
 
 
 DEFAULT_GAS_SPRING_FIT = ("preload_force", "stiffness", "quadratic_stiffness", "damping")
@@ -87,11 +89,11 @@ class SysIDConfig:
 
     @property
     def active_joints(self) -> dict[str, str]:
-        return {channel: f"{self.leg}_{channel}1_joint" for channel in ("front", "rear")}
+        return active_joints(f"{self.leg}_leg")
 
     @property
     def active_actuators(self) -> dict[str, str]:
-        return {channel: f"{joint}_ctrl" for channel, joint in self.active_joints.items()}
+        return drive_actuators(f"{self.leg}_leg")
 
     @property
     def spring_joint(self) -> str:
@@ -109,16 +111,9 @@ class SysIDConfig:
 CONFIGS = {
     leg: SysIDConfig(
         leg=leg,
-        model=PROJECT_ROOT / f"assets/robot/ngxy_infantry_v1/mjcf/{leg}_leg.xml",
-        data=(
-            # PROJECT_ROOT / f"logs/sysid/left_leg_20261210_205739.csv",
-            # PROJECT_ROOT / f"logs/sysid/left_leg_20261210_205221.csv",
-            # PROJECT_ROOT / f"logs/sysid/left_leg_20261210_232428.csv",
-            # PROJECT_ROOT / f"logs/sysid/right_leg_20261210_233848.csv",
-            # PROJECT_ROOT / f"logs/sysid/right_leg_20261211_001057.csv",
-            PROJECT_ROOT / f"logs/sysid/right_leg_20261211_174931.csv",
-        ),  # 可在这里配置 CSV 路径，或运行时使用 --data。
-        out=PROJECT_ROOT / f"tools/sysid/results/{leg}_leg_gas_spring",
+        model=MODEL_DIR / f"{leg}_leg.xml",
+        data=(),
+        out=RESULTS_DIR / f"{leg}_leg_gas_spring",
     )
     for leg in ("left", "right")
 }
@@ -136,48 +131,7 @@ def actuator_id(model: mujoco.MjModel, name: str) -> int:
 
 
 def make_initial_state(model: mujoco.MjModel, cfg: SysIDConfig, measured_angles) -> np.ndarray:
-    """固定首帧的实测主动关节角度，在限位内求解从动关节。"""
-    if not np.isin(model.jnt_type, (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE)).all():
-        raise ValueError("求解单腿初态需要固定基座且只包含转动或滑动关节的模型")
-
-    active = [model.joint(name).id for name in cfg.active_joints.values()]
-    angles = np.asarray(measured_angles, dtype=float)
-    if angles.shape != (len(active),) or not np.isfinite(angles).all():
-        raise ValueError("首帧主动关节角度必须是两个有限值")
-    wheel = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"{cfg.leg}_wheel_joint")
-    passive = [joint for joint in range(model.njnt) if joint not in (*active, wheel)]
-    passive_qpos = model.jnt_qposadr[passive]
-    data = mujoco.MjData(model)
-    data.qpos[model.jnt_qposadr[active]] = angles
-
-    def closure(positions):
-        data.qpos[passive_qpos] = positions
-        mujoco.mj_fwdPosition(model, data)
-        return data.efc_pos[data.efc_type == mujoco.mjtConstraint.mjCNSTR_EQUALITY]
-
-    # 从 MJCF 的装配姿态出发，轮轴转角沿用模型默认值。
-    initial = model.qpos0[passive_qpos]
-    residual = closure(initial)
-    if passive and np.max(np.abs(residual), initial=0.0) > 1e-8:
-        limited = model.jnt_limited[passive]
-        lower = np.where(limited, model.jnt_range[passive, 0], -np.inf)
-        upper = np.where(limited, model.jnt_range[passive, 1], np.inf)
-        # 某些 MJCF 的参考姿态贴着限位，求解器从限位内很小的一步开始。
-        solution = least_squares(
-            closure,
-            np.clip(initial, lower, upper),
-            bounds=(lower, upper),
-            ftol=1e-12,
-            xtol=1e-10,
-            gtol=1e-12,
-        )
-        data.qpos[passive_qpos] = solution.x
-        residual = solution.fun
-
-    error = np.max(np.abs(residual), initial=0.0)
-    if not np.isfinite(error) or error > 1e-3:
-        raise ValueError(f"首帧无法求得闭链初态（最大约束残差 {error:.3g}），请检查模型、关节零位和首帧角度")
-    return sysid.create_initial_state(model, data.qpos, np.zeros(model.nv))
+    return make_leg_initial_state(model, f"{cfg.leg}_leg", measured_angles)
 
 
 def load_log(
@@ -188,7 +142,7 @@ def load_log(
     """读取参考位置和实测 q/dq。缺少 dq 时，对滤波后的实测角度求导。"""
     raw = np.atleast_1d(np.genfromtxt(path, delimiter=",", names=True, dtype=float, encoding="utf-8-sig"))
     columns = raw.dtype.names or ()
-    required = ("time", "ref_q_front", "ref_q_rear", "q_front", "q_rear")
+    required = ("time", *reference_columns(f"{cfg.leg}_leg"), "q_front", "q_rear")
     missing = [name for name in required if name not in columns]
     if missing:
         raise ValueError(f"{path}: missing required columns: {missing}")
@@ -240,39 +194,10 @@ def load_sequence(path: Path, model: mujoco.MjModel, cfg: SysIDConfig):
 
 
 def load_spec(cfg: SysIDConfig, *, torque_control: bool = False) -> mujoco.MjSpec:
-    path = cfg.model.resolve()
-    spec = mujoco.MjSpec.from_file(str(path))
-    # 导出的 XML 可以从输出目录重新加载网格。
-    spec.meshdir = str((path.parent / spec.meshdir).resolve())
-    for name in cfg.active_actuators.values():
-        actuator = spec.actuator(name)
-        if actuator is None:
-            raise ValueError(f"模型中找不到执行器 {name}，请检查所选腿和 MJCF 是否匹配")
-        if torque_control:
-            actuator.set_to_motor()
-        else:
-            # 目标和反馈状态在执行器坐标中均乘以 gear，执行器力矩转回关节时再乘一次。
-            gear_squared = float(actuator.gear[0]) ** 2
-            if not gear_squared > 0:
-                raise ValueError(f"{name}: PD 控制需要非零的关节传动比")
-            actuator.set_to_position(kp=cfg.joint_kp / gear_squared, kv=cfg.joint_kd / gear_squared)
-    configure_gas_spring(spec, cfg.spring_joint)
-    return spec
-
-
-def set_joint_scalar(joint, attr: str, value: float) -> None:
-    if attr == "damping" and isinstance(joint.damping, np.ndarray):
-        # MuJoCo 3.10 的第一个多项式阻尼系数是线性黏性阻尼。
-        joint.damping[0] = value
-    else:
-        setattr(joint, attr, value)
-
-
-def joint_modifier(joint_name: str, attr: str):
-    def modifier(spec: mujoco.MjSpec, p: sysid.Parameter):
-        set_joint_scalar(spec.joint(joint_name), attr, float(p.value[0]))
-
-    return modifier
+    target = f"{cfg.leg}_leg"
+    if torque_control:
+        return load_suspended_spec(target, cfg.model)
+    return load_suspended_spec(target, cfg.model, kp=cfg.joint_kp, kd=cfg.joint_kd)
 
 
 def build_params(cfg: SysIDConfig) -> sysid.ParameterDict:
@@ -319,7 +244,7 @@ def validate_config(cfg: SysIDConfig) -> None:
     if cfg.leg not in CONFIGS:
         raise ValueError("leg must be left or right")
     if not cfg.data:
-        raise ValueError("请通过 --data 或脚本内的 CONFIGS 配置至少一份 CSV 轨迹")
+        raise ValueError("请通过 --data 指定至少一份 CSV 轨迹")
     if not cfg.model.is_file():
         raise FileNotFoundError(f"CFG.model does not exist: {cfg.model}")
     missing_data = [path for path in cfg.data if not path.is_file()]
@@ -432,20 +357,29 @@ def main(cfg: SysIDConfig):
 
 
 def cli(argv=None):
-    parser = argparse.ArgumentParser(description="拟合单腿的主动关节阻尼和摩擦，或单独拟合气弹簧。")
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        from tools.sysid.pace import run_from_yaml
+
+        run_from_yaml(Path(__file__).with_name("config.yaml"), ("left_leg", "right_leg"))
+        return
+
+    parser = argparse.ArgumentParser(description="无参数时按 config.yaml 拟合。以下为兼容旧数据和气弹簧辨识的选项。")
     parser.add_argument("--leg", choices=CONFIGS, default="left", help="辨识侧，默认 left")
-    parser.add_argument("--data", nargs="+", type=Path, help="用于联合拟合的 CSV 文件")
+    parser.add_argument("--data", nargs="+", type=Path, required=True, help="用于联合拟合的 CSV 文件")
     parser.add_argument("--model", type=Path, help="所选腿的单腿 MJCF")
     parser.add_argument("--out", type=Path, help="输出目录")
+    parser.add_argument("--joint-kp", type=float, help="实车位置反馈增益，默认 50 N·m/rad")
+    parser.add_argument("--joint-kd", type=float, help="实车速度反馈增益，默认 2 N·m·s/rad")
     parser.add_argument("--sample-rate-hz", type=float, help="CSV 采样频率，默认 500 Hz")
     parser.add_argument(
         "--fit-gas-spring", nargs="*", choices=tuple(GAS_SPRING_FIT_NOMINALS),
         help="固定腿部关节参数，只拟合气弹簧。省略参数名时固定零位压缩量，拟合预载力、线性刚度、二次刚度和阻尼",
     )
     args = parser.parse_args(argv)
-    overrides = {name: getattr(args, name) for name in ("model", "out", "sample_rate_hz") if getattr(args, name) is not None}
-    if args.data is not None:
-        overrides["data"] = tuple(args.data)
+    optional = ("model", "out", "sample_rate_hz", "joint_kp", "joint_kd")
+    overrides = {name: getattr(args, name) for name in optional if getattr(args, name) is not None}
+    overrides["data"] = tuple(args.data)
     if args.fit_gas_spring is not None:
         overrides["fit_gas_spring"] = tuple(args.fit_gas_spring) or DEFAULT_GAS_SPRING_FIT
     try:

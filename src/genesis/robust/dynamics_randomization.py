@@ -161,6 +161,7 @@ class DynamicsRandomizationManager:
         self.com_displacement = torch.zeros((num_envs, 1, 3), device=reference.device, dtype=reference.dtype)
         self.motor_strengths = torch.ones_like(self.friction_ratio)
         self.motor_offsets = torch.zeros_like(self.motor_values["joint_kp"])
+        self._motor_offsets_fixed = False
         self._bind_springs(spring_params, num_springs, num_envs, reference)
         self._bind_passive_joints(passive_joint_names, passive_indices, num_envs, reference)
         self.push.bind(solver=robot.solver, links={} if push_links is None else push_links,
@@ -291,7 +292,7 @@ class DynamicsRandomizationManager:
     def _randomize_controls(self, env_ids):
         if self.motor_strength_enabled:
             self.motor_strengths[env_ids] = self._sample_scaled(self.config["motor_strength"]["ratio_range"], self.motor_strengths[env_ids], nominal=1.0)
-        if self.motor_offset_enabled:
+        if self.motor_offset_enabled and not self._motor_offsets_fixed:
             self.motor_offsets[env_ids] = self._sample_scaled(self.config["motor_offset"]["offset_range"], self.motor_offsets[env_ids], nominal=0.0)
         for name in self.randomized_gains:
             scales = self.motor_scales[name]
@@ -299,9 +300,17 @@ class DynamicsRandomizationManager:
         for name in MOTOR_NAMES if self.motor_strength_enabled else self.randomized_gains:
             self._write_motor_param(name, env_ids)
 
+    def set_fixed_motor_offsets(self, offsets):
+        """为各腿电机设置固定的目标角偏置（rad），物理 reset 时保留。"""
+        values = self.motor_offsets.new_tensor(offsets)
+        if values.shape != self.motor_offsets.shape[1:] or not values.isfinite().all():
+            raise ValueError("Leg motor bias must contain one finite radian value per joint.")
+        self.motor_offsets.copy_(values)
+        self._motor_offsets_fixed = True
+
     def offset_joint_targets(self, targets):
         """rad 偏移在动作延迟之后、几何限位之前加入；轮速目标保持原单位。"""
-        return targets + self.motor_offsets if self.motor_offset_enabled else targets
+        return targets + self.motor_offsets if self.motor_offset_enabled or self._motor_offsets_fixed else targets
 
     def _write_motor_param(self, name, ids):
         # 所有任务都从根配置的同一标称值采样，任务/模式切换没有电机覆盖接口。

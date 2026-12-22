@@ -84,8 +84,10 @@ class ProbeOverlay(ImGuiOverlayPlugin):
         self.session = session
         self.pose_ref = None
         self.command_ref = None
+        self.leg_motor_bias_ref = None
         self.pose_draft = {}
         self.command_draft = []
+        self.leg_motor_bias_draft = {}
         self.reset_options = (None, *session.reset_templates)
         self.reset_labels = ("Default pose", *session.reset_templates)
         self.reset_index = self.reset_options.index(session.reset_template)
@@ -152,6 +154,7 @@ class ProbeOverlay(ImGuiOverlayPlugin):
             changed, enabled = imgui.checkbox("Motor torque output", session.torque_output_enabled)
             if changed:
                 session.requests.put(("torque_output", enabled))
+            self._draw_leg_motor_bias(imgui)
             if session.error:
                 imgui.text_wrapped(session.error)
 
@@ -200,6 +203,26 @@ class ProbeOverlay(ImGuiOverlayPlugin):
             imgui.end_table()
         if changed:
             self.session.requests.put(("command", tuple(self.command_draft)))
+
+    def _draw_leg_motor_bias(self, imgui):
+        if not imgui.collapsing_header("Leg motor bias (rad)"):
+            return
+        bias = self.session.leg_motor_bias
+        if bias is not self.leg_motor_bias_ref:
+            self.leg_motor_bias_ref = bias
+            self.leg_motor_bias_draft = bias.copy()
+        changes = {}
+        if imgui.begin_table("leg_motor_bias", 2, imgui.TableFlags_.sizing_stretch_same):
+            for name, value in self.leg_motor_bias_draft.items():
+                imgui.table_next_column()
+                imgui.set_next_item_width(75.0)
+                edited, value = imgui.drag_float(name, value, 0.001, format="%.4f")
+                if edited:
+                    self.leg_motor_bias_draft[name] = value
+                    changes[name] = value
+            imgui.end_table()
+        if changes:
+            self.session.requests.put(("leg_motor_bias", changes))
 
     def _draw_actor(self, imgui, frame, running):
         if imgui.begin_tab_bar("actor_io"):

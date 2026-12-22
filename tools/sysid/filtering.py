@@ -1,7 +1,6 @@
 """SysID 离线低通滤波，时间单位为秒。"""
 
 import numpy as np
-from scipy.signal import butter, sosfiltfilt
 
 
 def align_sample_grid(t, sample_rate_hz, path, *, tolerance_s=None):
@@ -46,5 +45,7 @@ def lowpass(t, values, sample_rate_hz=500.0, cutoff_hz=50.0):
         np.diff(t), 1.0 / sample_rate_hz, rtol=0.05, atol=1e-9
     ):
         raise ValueError("timestamps must be uniformly sampled at sample_rate_hz (5% tolerance)")
+    from scipy.signal import butter, sosfiltfilt
+
     sos = butter(4, cutoff_hz, fs=sample_rate_hz, output="sos")
     return sosfiltfilt(sos, values, axis=0)

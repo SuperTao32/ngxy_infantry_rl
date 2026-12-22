@@ -18,6 +18,7 @@
   - `Observation delay` 开启时，每个控制周期按 checkpoint 的 `obs_cfg.obs_delay_substeps` 随机回看，默认物理步长为 1 ms。`Input` 显示实际送入策略的那一帧，`Physical` 显示当前测量值。启用和复位时以当前观测填充历史。
   - `Motor torque response` 按 checkpoint 中腿和轮各自的执行器纯延迟和时间常数计算力矩。开启时，未配置电机模型的 checkpoint 使用当前训练配置的电机参数。关闭后使用 Genesis 内置位置和速度控制。
   - 可用 `--action-delay`、`--obs-delay`、`--motor-torque-model` 和对应的 `--no-` 参数覆盖启动状态。`--action-delay-substeps MIN MAX` 和 `--obs-delay-substeps MIN MAX` 可设置范围并开启相应延迟。`--joint-actuator-delay-s` 和 `--wheel-actuator-delay-s` 可分别覆盖两组电机的纯延迟。CSV 同时记录三个开关。
+  - 展开 `Leg motor bias (rad)` 可单独调整四个腿电机的目标角偏置，默认均为 0。正值增大对应关节的目标角，偏置在动作延迟之后、几何限位之前叠加。暂停时 `Target` 立即刷新，步进或运行时应用到电机控制，复位姿态后保留。CSV 中的 `leg_motor_bias_*_rad` 记录每帧的设置值。
 - `Motor torque output` 默认开启。取消勾选后，从下一控制步起，四个腿电机和两个轮电机同时切到零力矩控制，actor 继续推理。开关在姿态复位后保留，也可用 `--no-torque-output` 从关闭状态启动。
 - `Input` 按从 0 开始的部署输入索引显示。IMU、关节速度、轮速、腿长及指令采用原单位，归一化由策略网络内部执行。关节位置的 `Physical` 是绝对关节角，`Input` 是相对默认关节角的偏差，单位均为 rad。启用 ToF 时，`Input` 沿用各传感器的参考距离处理。
 - `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是控制周期内最后一次实际下发的位置或速度目标，受当前动作延迟开关影响。暂停预览或关闭力矩输出时，`Applied` 留空。

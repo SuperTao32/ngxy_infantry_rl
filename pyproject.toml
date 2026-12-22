@@ -14,6 +14,8 @@ dependencies = [
     "onnxruntime>=1.30.0",
     "tabulate>=0.10.0",
     "pyserial",
+    "pyyaml",
+    "scipy",
     "matplotlib",
     "cma>=4.4.4,<5",
 ]

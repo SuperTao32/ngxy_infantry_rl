@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from mujoco import sysid
-
 
 def save_fit_curves(out, sequences, residual_fn, initial_params, fitted_params):
+    from mujoco import sysid
+
     _, initial, _ = residual_fn(initial_params.as_nominal_vector(), initial_params, return_pred_all=True)
     _, fitted, measured = residual_fn(fitted_params.as_vector(), fitted_params, return_pred_all=True)
 
@@ -23,12 +23,13 @@ def save_fit_curves(out, sequences, residual_fn, initial_params, fitted_params):
     save_trajectory_curves(out, sequences.name, plots, units_by_signal)
 
 
-def save_trajectory_curves(out, model_name, trajectories, units_by_signal, *, filename_prefix="fit_curves", fitted_only=False):
+def save_trajectory_curves(out, model_name, trajectories, units_by_signal, *, filename_prefix="fit_curves", fitted_only=False,
+                           measured_label="Measured (fit input)"):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
     styles = (
-        ("Measured (fit input)", "#20252b", "-"),
+        (measured_label, "#20252b", "-"),
         ("Before fitting", "#d55e00", ":"),
         ("After fitting", "#0072b2", "--"),
     )

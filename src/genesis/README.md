@@ -79,7 +79,7 @@ Genesis 训练、评估、悬挂调试与 `tools/sysid/` 的左右腿辨识共�
 ### SysID 离线回放与调参
 
 左腿、右腿和双轮都使用辨识时的 MuJoCo 模型回放。命令、CSV 格式和交互控件见 [SysID 回放说明](../../tools/sysid/SERIAL_README.md#回放闭环日志)。
-单电机辨识将结果写入 `identified_params.yaml`。按电机组将 `actuator.delay_s` 填入 `*_actuator_delay_s`、`actuator.time_constant` 填入 `*_torque_time_constant_s`、`actuator.torque_scale` 填入 `*_dc_motor.torque_scale`。实车策略延迟单独用 Actor 发布和底层读取的时间戳差标定。 [单电机辨识](../../tools/sysid/single_motor/README.md)
+单电机辨识将结果写入 `identified_params.yaml`。按电机组将 `actuator.delay_s` 填入 `*_actuator_delay_s`、`actuator.time_constant` 填入 `*_torque_time_constant_s`、`actuator.torque_scale` 填入 `*_dc_motor.torque_scale`。实车策略延迟单独用 Actor 发布和底层读取的时间戳差标定。 [单电机辨识](../../tools/sysid/README.md#单电机)
 
 ### Terrain cross 越障
 

@@ -1,4 +1,4 @@
-"""单电机辨识共用的参数配置和种群优化器。"""
+"""系统辨识共用的参数配置和种群优化器。"""
 
 import math
 import re
@@ -8,7 +8,7 @@ from scipy.optimize import differential_evolution
 
 
 class FitParameters:
-    def __init__(self, names, parameters, *, log_scaled=()):
+    def __init__(self, names, parameters, *, log_scaled=(), signed=()):
         if not isinstance(parameters, dict):
             raise ValueError("parameters must be a mapping from names to values or bounds")
         self.names = names
@@ -20,11 +20,13 @@ class FitParameters:
             pair = np.asarray(value, dtype=float)
             if pair.ndim == 0:
                 pair = np.repeat(pair, 2)
-            if pair.shape != (2,) or not np.isfinite(pair).all() or not 0 <= pair[0] <= pair[1]:
-                raise ValueError(f"parameter {name} requires a nonnegative value or [lower, upper]")
+            if pair.shape != (2,) or not np.isfinite(pair).all() or pair[0] > pair[1]:
+                raise ValueError(f"parameter {name} requires a finite value or [lower, upper]")
+            if name not in signed and pair[0] < 0:
+                raise ValueError(f"parameter {name} must be nonnegative")
             if name == "torque_scale" and pair[0] == 0:
                 raise ValueError("torque_scale must be positive")
-            if name in log_scaled and pair[0] == 0 < pair[1]:
+            if name in log_scaled and pair[0] <= 0 and pair[0] < pair[1]:
                 raise ValueError(f"fitting {name} requires a positive lower bound")
             pairs.append(pair)
         self.minimum, self.maximum = np.array(pairs).T
