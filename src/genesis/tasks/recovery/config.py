@@ -5,17 +5,15 @@ from .reset_pose import load_reset_pose_pool
 # 相对 tasks/recovery/reset_pos/ 的显式清单，可改成单个文件或绝对路径。
 RESET_POSE_FILES = (
     "pose_leg_bb.json",
-    # "pose_leg_bf.json",
-    # "pose_leg_fb.json",
-    # "pose_leg_ff.json",
-    # "pose_pitch90.json",
-    # "pose_pitch-90.json",
+    "pose_leg_bf.json",
+    "pose_leg_fb.json",
+    "pose_leg_ff.json",
 )
 NGXY_RESET_POSE_FILES = (
     "ngxy_infantry_v1/pose_leg_bb.json",
-    # "ngxy_infantry_v1/pose_leg_bf.json",
-    # "ngxy_infantry_v1/pose_leg_fb.json",
-    # "ngxy_infantry_v1/pose_leg_ff.json",
+    "ngxy_infantry_v1/pose_leg_bf.json",
+    "ngxy_infantry_v1/pose_leg_fb.json",
+    "ngxy_infantry_v1/pose_leg_ff.json",
 )
 
 
@@ -58,7 +56,7 @@ def get_cfg(*, standing_height_m=0.22, pose_sources=None):
             "airborne_wheel_vel": -0.001,
             "base_contact": -10.0,
             "joint_vel": -0.05,
-            "leg_torque_limits": -0.1,
+            "leg_torque_limits": 0.0,
             "success": 50.0,
             "failure": -50.0,
         },

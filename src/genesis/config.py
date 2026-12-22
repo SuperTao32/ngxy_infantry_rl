@@ -128,13 +128,13 @@ def get_env_cfg() -> dict:
         "joint_kd": 2.0,
         "wheel_kd": 0.3,
         "joint_force_limit": 40.0,
-        "wheel_force_limit": 5.0,
+        "wheel_force_limit": 0.33 * WHEEL_REDUCTION_RATIO,
         # 力矩和转速均为关节输出轴参数。
         "joint_dc_motor": {"torque_scale": 1.0, "stall_torque_nm": 40.0, "no_load_speed_rpm": 160},
         "wheel_dc_motor": {"torque_scale": 1.0, "stall_torque_nm": 0.33 * WHEEL_REDUCTION_RATIO, "no_load_speed_rpm": 9400 / WHEEL_REDUCTION_RATIO},
         # 执行器纯延迟（秒），填写独立辨识得到的 tau_ref 到 tau_fdb 延迟。
-        "joint_actuator_delay_s": 0.004776,
-        "wheel_actuator_delay_s": 0.000227,
+        "joint_actuator_delay_s": 0.002,
+        "wheel_actuator_delay_s": 0.0,
         # 纯延迟之后的一阶时间常数（秒）。
         "joint_torque_time_constant_s": 0.012,
         "wheel_torque_time_constant_s": 0.0036,
@@ -149,13 +149,13 @@ def get_env_cfg() -> dict:
             "curriculum": {"enabled": True, "min_completed": 100, "promote_threshold": 0.95, "demote_threshold": 0.1},
             "tiles": [
                 {"preset": "plane", "difficulty": 0, "weight": 1.0},
-                {"preset": "slope_up", "difficulty": 0, "weight": 0.0},
-                {"preset": "slope_down", "difficulty": 0, "weight": 0.0},
-                {"preset": "square_wave", "difficulty": 0, "weight": 0.0},
-                {"preset": "stairs", "difficulty": 0, "weight": 0.0},
-                {"preset": "stairs_up", "difficulty": 0, "weight": 0.0},
-                {"preset": "platform_ridge_down", "difficulty": 0, "weight": 0.0},
-                {"preset": "platform_ridge_up", "difficulty": 0, "weight": 0.0},
+                # {"preset": "slope_up", "difficulty": 0, "weight": 0.0},
+                # {"preset": "slope_down", "difficulty": 0, "weight": 0.0},
+                # {"preset": "square_wave", "difficulty": 0, "weight": 0.0},
+                # {"preset": "stairs", "difficulty": 0, "weight": 0.0},
+                # {"preset": "stairs_up", "difficulty": 0, "weight": 0.0},
+                # {"preset": "platform_ridge_down", "difficulty": 0, "weight": 0.0},
+                # {"preset": "platform_ridge_up", "difficulty": 0, "weight": 0.0},
             ],
         },
         "randomization": default_randomization_cfg(dynamics_enabled=True, sensors_enabled=True),
@@ -257,7 +257,7 @@ def get_reward_cfg() -> dict:
             "base_height": -10.0,
             "height_gate": 5.0,
             "joint_vel": -0.005,
-            "leg_torque_limits": -0.01,
+            "leg_torque_limits": 0.0,
             "wheel_action_rate": -1.0,
             "leg_action_rate": -0.1,
             "wheel_airborne": -10.0,
@@ -325,8 +325,8 @@ def get_curriculum_cfg() -> dict:
                         "base_height_range": [STANDING_HEIGHT_M, HIGH_BASE_HEIGHT_M],
                     },
                     "tracking_gate": {
-                        "attitude_full_angle_deg": 3.0,
-                        "attitude_zero_angle_deg": 6.0,
+                        "attitude_full_angle_deg": 1.0,
+                        "attitude_zero_angle_deg": 4.0,
                         "floor": 0.05,
                     },
                     "reward_scales": {
@@ -355,8 +355,8 @@ def get_curriculum_cfg() -> dict:
                     "tracking_gate": {
                         "height_full_error": 0.02,
                         "height_zero_error": 0.05,
-                        "attitude_full_angle_deg": 2.0,
-                        "attitude_zero_angle_deg": 5.0,
+                        "attitude_full_angle_deg": 0.8,
+                        "attitude_zero_angle_deg": 3.0,
                         "floor": 0.05,
                     },
                     "reward_scales": {
@@ -374,17 +374,11 @@ def get_curriculum_cfg() -> dict:
                     "standing_reward": {
                         "tracking_sigma": 0.02,
                     },
-                    "reset_ranges": {
-                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, 0.50]],
-                        "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
-                        "base_init_lin_vel_range": [[-0.5, 0.5], [0.0, 0.0], [0.0, 0.0]],
-                        "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [-1.0, 1.0]],
-                    },
                     "tracking_gate": {
                         "height_full_error": 0.01,
                         "height_zero_error": 0.04,
-                        "attitude_full_angle_deg": 1.5,
-                        "attitude_zero_angle_deg": 3.0,
+                        "attitude_full_angle_deg": 0.3,
+                        "attitude_zero_angle_deg": 1.5,
                         "floor": 0.05,
                     },
                     "reward_scales": {
@@ -415,7 +409,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand2",
-                "start_iteration": 5000,
+                "start_iteration": 6000,
                 "targets": {
                     "domain_rand": {
                         "strength": 0.7,
@@ -430,7 +424,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand3",
-                "start_iteration": 7000,
+                "start_iteration": 8000,
                 "targets": {
                     "domain_rand": {
                         "strength": 1.0,
@@ -440,11 +434,6 @@ def get_curriculum_cfg() -> dict:
                     },
                     "wheel_slip": {
                         "strength": 1.0,
-                    },
-                    "reward_scales": {
-                        "standing_drift": -20.0,
-                        "wheel_action_rate": -5.0,
-                        "leg_action_rate": -1.0,
                     },
                 },
             },
