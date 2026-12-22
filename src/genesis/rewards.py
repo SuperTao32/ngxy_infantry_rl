@@ -83,6 +83,20 @@ class LocomotionRewards:
         delta = self.actions[:, wheel] - self.last_actions[:, wheel]
         return torch.sum(delta.square(), dim=1)
 
+    def _action_acc_l2(self, action_slice):
+        """累计三拍策略输出的二阶差分；复位后等三拍有效动作再计入。"""
+        current = self.actions[:, action_slice]
+        previous = self.last_actions[:, action_slice]
+        second_previous = self.second_last_actions[:, action_slice]
+        delta = current - 2.0 * previous + second_previous
+        return torch.where(self.action_history_steps >= 3, delta.square().sum(dim=1), 0.0)
+
+    def _reward_leg_action_acc(self):
+        return self._action_acc_l2(slice(self.num_joints))
+
+    def _reward_wheel_action_acc(self):
+        return self._action_acc_l2(slice(self.num_joints, self.num_joints + self.num_wheels))
+
     def _reward_wheel_airborne(self):
         """按未接触地面的轮子数量惩罚离地：双轮接触为 0，单轮/双轮离地为 1/2。"""
         return torch.sum(1.0 - self.wheel_contact, dim=1)

@@ -48,6 +48,8 @@ def get_reward_cfg():
             "airborne_wheel_vel": -0.05,
             "wheel_action_rate": -1.0,
             "leg_action_rate": -0.1,
+            "wheel_action_acc": -0.5,
+            "leg_action_acc": -0.05,
             "leg_extension_at_limit": -10.0,
             "base_contact": -150.0,
             "jump_invalid": -10.0,

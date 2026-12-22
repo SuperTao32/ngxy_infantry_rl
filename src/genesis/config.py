@@ -260,6 +260,8 @@ def get_reward_cfg() -> dict:
             "leg_torque_limits": -0.01,
             "wheel_action_rate": -1.0,
             "leg_action_rate": -0.1,
+            "wheel_action_acc": -0.5,
+            "leg_action_acc": -0.05,
             "wheel_airborne": -10.0,
             "airborne_wheel_vel": -0.001,
             "base_contact": -10.0,
