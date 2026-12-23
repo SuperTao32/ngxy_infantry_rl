@@ -24,7 +24,7 @@
 - `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是控制周期内最后一次实际下发的位置或速度目标，受当前动作延迟开关影响。暂停预览或关闭力矩输出时，`Applied` 留空。
 - `Plots` 实时显示最近 5 秒的仿真数据。可分别勾选左腿、右腿、左轮和右轮，也可点击各图的图例来隐藏 `Target` 或 `Feedback`。目标与 `Output` 的 `Target` 一致，反馈来自同一推理帧的测量值。每条腿显示前后两个电机的绝对关节角（rad），左右轮分别显示角速度（rad/s）。暂停时历史停止滚动，单步仍会更新曲线。重置或手动摆放姿态会清空曲线并显示新的预览点。
 - `Plots` 的 `Signal` 下拉框可切换到 `Velocity` 或 `Motor torque`。`Velocity` 显示腿关节和轮子的测量角速度（rad/s）。`Motor torque` 显示第一个物理子步开始前的电机控制力矩（N·m）。力矩需要实际步进才能采集，关闭 `Motor torque output` 后继续步进会记录零力矩。
-- 在 `Plots → Signal → IMU` 可查看 `imu_ang_vel`（角速度，rad/s）、`imu_lin_acc`（比力，m/s²，静止时包含重力响应）和 `projected_gravity`（机身坐标系下的重力投影，无量纲）。曲线对应同一推理帧的 `Input` 页 `Physical` 读数，可点击 `x`、`y`、`z` 图例隐藏单个轴。
+- 在 `Plots → Signal → IMU` 可查看 `imu_ang_vel`（角速度，rad/s）和 `projected_gravity`（机身坐标系下的重力投影，无量纲）。曲线对应同一推理帧的 `Input` 页 `Physical` 读数，可点击 `x`、`y`、`z` 图例隐藏单个轴。
 - `Copy frame CSV` 复制当前显示的一帧，`--output` 持续记录预览帧和物理步。用 `obs_*_input` 和 `action_*_raw` 与实车部署日志按索引对照，`torque_output_enabled` 记录该帧的开关状态。
 
 无图形窗口时，可以固定姿态并导出相同格式的 CSV。可用 `--reset-pose pose_leg_bf` 从指定模板启动，再用姿态参数微调。`--steps` 指定继续执行的物理步数，省略时只做一次静态推理。

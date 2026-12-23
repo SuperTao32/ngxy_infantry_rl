@@ -1,13 +1,12 @@
-"""读取物理子步的 IMU，同时保留 Genesis 的常规传感器更新。"""
+"""读取物理子步的陀螺仪，同时保留 Genesis 的常规传感器更新。"""
 
 from copy import copy
 
 
-def read_substep_imu(imu):
+def read_substep_gyro(imu):
     if imu._delay_ts or imu._options.jitter:
         # 已配置后端采样延迟的 IMU 按原有采样周期保持最近一次发布的读数。
-        data = imu.read()
-        return data.lin_acc, data.ang_vel
+        return imu.read().ang_vel
 
     sensor_type = type(imu)
     metadata = imu._shared_metadata
@@ -22,4 +21,4 @@ def read_substep_imu(imu):
         metadata = copy(metadata)
         metadata.has_any_random_walk = False
     sensor_type._apply_hardware_imperfections(metadata, values)
-    return values[:, :3], values[:, 3:6]
+    return values[:, 3:6]

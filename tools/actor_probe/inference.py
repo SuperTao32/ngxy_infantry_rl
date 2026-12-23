@@ -11,7 +11,6 @@ from src.genesis.tasks.jump.config import MODE_NAMES
 IMU_AXES = ("x", "y", "z")
 IMU_UNITS = {
     "imu_ang_vel": "rad/s",
-    "imu_lin_acc": "m/s²",
     "projected_gravity": "1",
 }
 

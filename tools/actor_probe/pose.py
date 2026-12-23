@@ -79,7 +79,6 @@ class ActorProbePose:
         self.lower = env.leg_lower_link_length
         self.min_leg_length = math.sqrt(max(0.0, self.lower**2 - self.upper**2))
         self.max_leg_length = env.max_leg_length
-        self.imu_link = env.robot.get_link(env.imu_cfg.get("link_name", "base_link"))
         coordinates = {joint.name: joint.qs_idx_local[0] for joint in env.robot.joints if joint.n_qs == 1}
         if env.robot.n_qs != 7 + len(coordinates) or list(env.robot.joints[0].qs_idx_local) != list(range(7)):
             raise ValueError("Pose editing requires a floating base followed by scalar joints.")
@@ -199,16 +198,14 @@ class ActorProbePose:
         env.base_contact_regions.reset()
         env._update_encoder_measurements()
 
-        # 暂停时无加速，用 IMU 安装 link 的姿态计算静止比力。步进后恢复 Genesis IMU 采样。
-        gravity = env.scene.rigid_solver.get_gravity()
-        env.true_imu_lin_acc.copy_(transform_by_quat(-gravity, inv_quat(self.imu_link.get_quat(relative=False))))
+        # 暂停时角速度真值为零，测量值包含配置的偏置和噪声。
         env.true_imu_ang_vel.zero_()
         imu = env.sensor_noise.imu_options(env.imu_cfg)
-        for key, value, truth in (("acc", env.imu_lin_acc, env.true_imu_lin_acc), ("gyro", env.imu_ang_vel, env.true_imu_ang_vel)):
-            value.copy_(truth + value.new_tensor(imu[f"{key}_bias"]))
-            std = imu[f"{key}_noise"]
-            if np.any(std):
-                value.add_(torch.randn_like(value) * value.new_tensor(std))
+        gyro = env.imu_ang_vel
+        gyro.copy_(gyro.new_tensor(imu["gyro_bias"]))
+        std = imu["gyro_noise"]
+        if np.any(std):
+            gyro.add_(torch.randn_like(gyro) * gyro.new_tensor(std))
 
         if env.tof is not None:
             env.tof_distances.copy_(env.tof.read(after_reset=True, strength=env.sensor_noise.strength))

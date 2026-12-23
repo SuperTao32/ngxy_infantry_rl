@@ -31,7 +31,7 @@ from .action_delay import PolicyActionQueue, resolve_action_delay_substeps
 from .curriculum import CurriculumManager
 from .observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS, ObservationDelay
 from .sensors.base_contact import BaseContactRegions
-from .sensors.substep_imu import read_substep_imu
+from .sensors.substep_imu import read_substep_gyro
 from .robust.dynamics_randomization import DynamicsRandomizationManager, MOTOR_NAMES, SPRING_NAMES
 from .robust.randomization_config import normalize_randomization_config
 from .robust.sensor_randomization import SensorRandomizationManager
@@ -314,7 +314,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             ),
         )
 
-        # actor 使用 IMU、轮速和 ToF 观测，仿真真值只供 critic 和诊断使用。
+        # actor 使用 IMU 角速度、轮速和 ToF 观测，仿真真值只供 critic 和诊断使用。
         self.imu = self.scene.add_sensor(
             gs.sensors.IMU(
                 entity_idx=self.robot.idx,
@@ -464,10 +464,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.terrain_spawn_centers = torch.empty((self.num_envs, 2), dtype=gs.tc_float, device=gs.device)
         self.terrain_tile_index = torch.empty((self.num_envs,), dtype=torch.long, device=gs.device)
 
-        # actor 的 IMU 测量及 critic 使用的无噪声真值。
-        self.imu_lin_acc = torch.empty((self.num_envs, 3), dtype=gs.tc_float, device=gs.device)
+        # actor 的 IMU 角速度测量及 critic 使用的无噪声真值。
         self.imu_ang_vel = torch.empty((self.num_envs, 3), dtype=gs.tc_float, device=gs.device)
-        self.true_imu_lin_acc = torch.empty_like(self.imu_lin_acc)
         self.true_imu_ang_vel = torch.empty_like(self.imu_ang_vel)
 
         # 接触状态
@@ -683,11 +681,10 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         if self._observation_delay is not None:
             self._observation_delay.reset(env_ids)
 
-    def _actor_observation_components(self, commands, jump_phase, *, imu_lin_acc, imu_ang_vel, projected_gravity):
+    def _actor_observation_components(self, commands, jump_phase, *, imu_ang_vel, projected_gravity):
         # actor：可部署的传感器测量、动作、命令及跳跃条件。
         return {
             "imu_ang_vel": imu_ang_vel,  # 3
-            "imu_lin_acc": imu_lin_acc,  # 3，IMU 比力（含重力）
             "projected_gravity": projected_gravity,  # 3
             "joint_pos": self.measured_joint_pos - self.default_joint_pos,  # 4
             "joint_vel": self.measured_joint_vel,  # 4
@@ -701,12 +698,12 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
     def _record_substep_observation(self, substep):
         self._read_encoder_feedback()
-        imu_lin_acc, imu_ang_vel = read_substep_imu(self.imu)
+        imu_ang_vel = read_substep_gyro(self.imu)
         projected_gravity = transform_by_quat(self.global_gravity_dir, inv_quat(self.robot.get_quat()))
         jump_mode, jump_phase = self._get_jump_observations()
         commands = torch.concatenate((self.commands, jump_mode), dim=-1)
         components = self._actor_observation_components(
-            commands, jump_phase, imu_lin_acc=imu_lin_acc, imu_ang_vel=imu_ang_vel, projected_gravity=projected_gravity,
+            commands, jump_phase, imu_ang_vel=imu_ang_vel, projected_gravity=projected_gravity,
         )
         self._observation_delay.record_substep(substep, torch.concatenate(tuple(components.values()), dim=-1))
 
@@ -716,7 +713,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         commands = torch.concatenate((self.commands, jump_mode), dim=-1)
         self.obs_components = self._actor_observation_components(
             commands, jump_phase,
-            imu_lin_acc=self.imu_lin_acc, imu_ang_vel=self.imu_ang_vel, projected_gravity=self.projected_gravity,
+            imu_ang_vel=self.imu_ang_vel, projected_gravity=self.projected_gravity,
         )
         self.obs_buf = torch.concatenate(tuple(self.obs_components.values()), dim=-1)
         if self._observation_delay is not None:
@@ -728,7 +725,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         # 未启用 jump 时保留零通道；ToF 课程同时控制 actor/critic 的固定宽度输入。
         self.critic_obs_components = {
             "imu_ang_vel": self.true_imu_ang_vel,  # 3
-            "imu_lin_acc": self.true_imu_lin_acc,  # 3
             "projected_gravity": self.projected_gravity,  # 3
             "joint_pos": self.joint_pos - self.default_joint_pos,  # 4
             "joint_vel": self.joint_vel,  # 4
@@ -929,7 +925,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         for name in ("height_gate", "attitude_gate", "tracking_gate_raw", "tracking_gate"):
             getattr(self, name)[reset_env_ids] = 1.0
         for name in (
-            "imu_lin_acc", "true_imu_lin_acc", "joint_vel", "wheel_vel", "gas_spring_force",
+            "joint_vel", "wheel_vel", "gas_spring_force",
             "wheel_contact", "wheel_normal_force", "wheel_tangential_force", "base_contact", "alive_gate",
             "tilt_out_steps", "base_contact_steps", "target_wheel_vel", "episode_length_buf",
             "actions", "last_actions", "second_last_actions", "action_history_steps",
@@ -1171,13 +1167,9 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         )
 
     def _update_imu_measurements(self):
-        """读取 actor 的 IMU 测量和 critic 使用的无噪声真值。"""
-        imu_data = self.imu.read()
-        self.imu_lin_acc.copy_(imu_data.lin_acc)
-        self.imu_ang_vel.copy_(imu_data.ang_vel)
-        imu_truth = self.imu.read_ground_truth()
-        self.true_imu_lin_acc.copy_(imu_truth.lin_acc)
-        self.true_imu_ang_vel.copy_(imu_truth.ang_vel)
+        """读取 actor 的 IMU 角速度测量和 critic 使用的无噪声真值。"""
+        self.imu_ang_vel.copy_(self.imu.read().ang_vel)
+        self.true_imu_ang_vel.copy_(self.imu.read_ground_truth().ang_vel)
 
     def _update_wheel_contact_forces(self, contacts=None):
         """逐接触点分解法向/切向力，再按轮求和并转到机身坐标系，单位 N。"""

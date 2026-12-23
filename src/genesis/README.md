@@ -413,8 +413,10 @@ python tools/export_onnx.py --exp-name wheel_leg_infantry
 
 `--resume-config saved` 恢复 checkpoint 的奖励权重，再应用对应课程；
 `--resume-config current` 使用当前配置和课程的权重，不被 checkpoint 中的旧权重覆盖。
-默认关闭 ToF，actor 为 36 维，critic 为 60 维。配置 `tof.enabled` 和 `tof.include_in_observation`
-后，actor/critic 从启动起固定保留测距通道。4 个传感器、1 帧历史时各增加 4 维。
+关闭 ToF 时，actor 为 33 维，critic 为 57 维。两者的前三维为 IMU 角速度，随后三维为重力投影。
+使用线加速度训练的 checkpoint 输入维度与当前环境不兼容。
+同时启用 `tof.enabled` 和 `tof.include_in_observation` 后，actor/critic 从启动起固定保留测距通道。
+4 个传感器、1 帧历史时各增加 4 维。
 测距和历史按 `update_hz` 持续更新，距离按各传感器的参考距离处理。课程阶段的
 `targets.tof.enabled` 控制提供当前历史或全零，切换时保持观测维度和回合状态。
 
