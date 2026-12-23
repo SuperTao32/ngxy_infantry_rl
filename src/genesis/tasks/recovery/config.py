@@ -55,7 +55,7 @@ def get_cfg(*, standing_height_m=0.22, pose_sources=None):
             "wheel_action_acc": -0.5,
             "leg_symmetry": -5.0,
             "wheel_airborne": -5.0,
-            "airborne_wheel_vel": -0.001,
+            "airborne_wheel_vel": -0.01,
             "base_contact": -10.0,
             "joint_vel": -0.05,
             "leg_torque_limits": 0.0,

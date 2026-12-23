@@ -48,7 +48,7 @@ from .reward_buffer import RewardBuffer
 from .tasks.recovery import Recovery
 from .tasks.jump import Jump
 from .tasks.terrain_cross import TerrainCross
-from .utils.tracking_gate import DEFAULT_TRACKING_GATE_CFG
+from .utils.tracking_gate import AccelerationGate, DEFAULT_TRACKING_GATE_CFG
 
 
 LOW_LEVEL_DT = 0.001
@@ -483,6 +483,12 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         # 奖励门控和终止计数
         self.height_gate = torch.ones((self.num_envs,), dtype=gs.tc_float, device=gs.device)
         self.attitude_gate = torch.ones_like(self.height_gate)
+        self.acceleration_gate = torch.ones_like(self.height_gate)
+        acceleration_gate_cfg = reward_cfg.get("acceleration_gate")
+        self._acceleration_gate = (
+            None if acceleration_gate_cfg is None
+            else AccelerationGate(acceleration_gate_cfg, self.joint_vel, self.wheel_vel, self.dt)
+        )
         self.tracking_gate_raw = torch.ones_like(self.height_gate)
         self.tracking_gate = torch.ones_like(self.height_gate)
         self.alive_gate = torch.zeros((self.num_envs,), dtype=gs.tc_float, device=gs.device)
@@ -491,7 +497,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
         self.episode_metric_sums = {
             name: torch.zeros(self.num_envs, device=self.device)
-            for name in ("height_gate", "attitude_gate", "tracking_gate", "tracking_gate_fully_open", "base_contact")
+            for name in ("height_gate", "attitude_gate", "acceleration_gate", "tracking_gate", "tracking_gate_fully_open", "base_contact")
         }
         self.locomotion_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self.termination_counts = {
@@ -922,8 +928,10 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.leg_angle[reset_env_ids] = reset_leg_angle
         self.target_joint_pos[reset_env_ids] = self.default_joint_pos
         self.reset_buf[reset_env_ids] = True
-        for name in ("height_gate", "attitude_gate", "tracking_gate_raw", "tracking_gate"):
+        for name in ("height_gate", "attitude_gate", "acceleration_gate", "tracking_gate_raw", "tracking_gate"):
             getattr(self, name)[reset_env_ids] = 1.0
+        if self._acceleration_gate is not None:
+            self._acceleration_gate.reset(reset_env_ids)
         for name in (
             "joint_vel", "wheel_vel", "gas_spring_force",
             "wheel_contact", "wheel_normal_force", "wheel_tangential_force", "base_contact", "alive_gate",

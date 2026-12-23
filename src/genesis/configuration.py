@@ -110,10 +110,10 @@ class EnvironmentConfiguration:
         return commands
 
     def _update_tracking_gate(self):
-        """根据高度目标和机身倾角更新平滑 AND 门控。"""
+        """根据高度、倾角和执行器抖动更新奖励门控。"""
         config = self.terrain_cross.tracking_gate_parameters(self.tracking_gate_cfg)
         height_error = torch.abs(self.base_height - self.commands[:, 2])
-        self.height_gate = smooth_gate(
+        height_gate = smooth_gate(
             height_error,
             config["height_full_error"],
             config["height_zero_error"],
@@ -127,9 +127,14 @@ class EnvironmentConfiguration:
             config["attitude_zero_angle_deg"] * (math.pi / 180.0),
         )
 
-        self.tracking_gate_raw = self.height_gate * self.attitude_gate
+        if self._acceleration_gate is not None:
+            self.acceleration_gate = self._acceleration_gate.update(self.joint_vel, self.wheel_vel)
+        height_attitude_gate = height_gate * self.attitude_gate
+        self.height_gate = height_gate * self.acceleration_gate
+        self.tracking_gate_raw = height_attitude_gate * self.acceleration_gate
         gate_floor = config["floor"]
-        self.tracking_gate = gate_floor + (1.0 - gate_floor) * self.tracking_gate_raw
+        # 抖动门乘在保底值之后，关闭时速度追踪奖励也必须归零。
+        self.tracking_gate = (gate_floor + (1.0 - gate_floor) * height_attitude_gate) * self.acceleration_gate
 
     def _build_command_limits(self, command_cfg=None):
         """构造 [vx, wz, base_height] 的采样上下限。"""

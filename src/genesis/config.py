@@ -22,7 +22,7 @@ from .tasks.jump.config import get_cfg as get_jump_cfg
 from .tasks.terrain_cross.config import get_cfg as get_terrain_cross_cfg
 
 FRAMEWORK = "ngxy_infantry_v1"
-STANDING_HEIGHT_M = 0.11
+STANDING_HEIGHT_M = 0.08
 MAX_BASE_HEIGHT_M = 0.29
 HIGH_BASE_HEIGHT_M = 0.24
 WHEEL_REDUCTION_RATIO = 15.76
@@ -245,6 +245,12 @@ def get_reward_cfg() -> dict:
             "attitude_zero_angle_deg": 10.0,
             "floor": 0.3,
         },
+        # 关节和轮子按各自的加速度尺度检测抖动，None 表示关闭。
+        "acceleration_gate": {
+            "time_constant_s": 0.10,
+            "joint_scale_rad_s2": 80.0,
+            "wheel_scale_rad_s2": 200.0,
+        },
         "reward_scales": {
             "tracking_lin_vel": -0.5,
             "tracking_ang_vel": -0.5,
@@ -255,15 +261,15 @@ def get_reward_cfg() -> dict:
             "leg_symmetry": -5.0,
             "leg_symmetry_bonus": 1.0,
             "base_height": -10.0,
-            "height_gate": 5.0,
-            "joint_vel": -0.005,
+            "height_gate": 3.0,
+            "joint_vel": -0.01,
             "leg_torque_limits": 0.0,
-            "wheel_action_rate": -1.0,
-            "leg_action_rate": -0.1,
-            "wheel_action_acc": -0.5,
-            "leg_action_acc": -0.05,
+            "wheel_action_rate": -1.2,
+            "leg_action_rate": -0.3,
+            "wheel_action_acc": -1.0,
+            "leg_action_acc": -0.1,
             "wheel_airborne": -10.0,
-            "airborne_wheel_vel": -0.001,
+            "airborne_wheel_vel": -0.01,
             "base_contact": -10.0,
             "alive": 5.0,
             "death": -100.0,
@@ -335,7 +341,6 @@ def get_curriculum_cfg() -> dict:
                         "standing_drift": -2.0,
                         "tracking_lin_vel": -2.0,
                         "tracking_ang_vel": -3.0,
-                        "height_gate": 10.0,
                         "leg_symmetry": -10.0,
                         "base_balance": -20.0,
                     },
@@ -363,8 +368,8 @@ def get_curriculum_cfg() -> dict:
                     },
                     "reward_scales": {
                         "standing_drift": -5.0,
-                        "gated_tracking_lin_vel": 5.0,
-                        "gated_tracking_ang_vel": 7.0,
+                        "gated_tracking_lin_vel": 2.0,
+                        "gated_tracking_ang_vel": 5.0,
                     },
                 },
             },
@@ -386,9 +391,7 @@ def get_curriculum_cfg() -> dict:
                     "reward_scales": {
                         "standing_drift": -10.0,
                         "wheel_action_rate": -2.0,
-                        "leg_action_rate": -0.3,
-                        "gated_tracking_lin_vel": 5.0,
-                        "gated_tracking_ang_vel": 7.0,
+                        "leg_action_rate": -0.5,
                         "base_balance": -15.0,
                         "base_contact": -15.0,
                     },
@@ -396,7 +399,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand1",
-                "start_iteration": 4000,
+                "start_iteration": 3000,
                 "targets": {
                     "domain_rand": {
                         "strength": 0.4,
@@ -411,7 +414,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand2",
-                "start_iteration": 6000,
+                "start_iteration": 4000,
                 "targets": {
                     "domain_rand": {
                         "strength": 0.7,
@@ -426,7 +429,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand3",
-                "start_iteration": 8000,
+                "start_iteration": 5000,
                 "targets": {
                     "domain_rand": {
                         "strength": 1.0,

@@ -62,7 +62,7 @@ class LocomotionRewards:
         return torch.square(self.base_height - self.commands[:, 2])
 
     def _reward_height_gate(self):
-        # 直接奖励高度门的开启程度，不依赖姿态门，避免高度还没学会时奖励消失。
+        # 高度奖励由高度误差和执行器抖动共同门控。
         return self.height_gate
 
     def _reward_joint_vel(self):
