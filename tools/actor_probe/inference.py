@@ -43,7 +43,7 @@ class ActorProbeFrame:
 
 
 class ActorProbe:
-    def __init__(self, env, policy):
+    def __init__(self, env, policy, *, motor_targets=None):
         if env.num_envs != 1 or tuple(policy.obs_groups) != ("policy",):
             raise ValueError("Actor probe requires one robot and the actor observation group ['policy']")
         self.env = env
@@ -51,6 +51,7 @@ class ActorProbe:
         self.joint_names = tuple(env.env_cfg["joint_names"])
         self.wheel_names = tuple(env.env_cfg["wheel_names"])
         self.action_names = self.joint_names + self.wheel_names
+        self.motor_targets = motor_targets if motor_targets is not None else self._genesis_motor_targets
 
     @torch.inference_mode()
     def reset(self, dones=None):
@@ -126,12 +127,17 @@ class ActorProbe:
             for index, (name, unit, value, actor_value) in enumerate(zip(names, units, physical, inputs, strict=True))
         )
 
-    def _action_rows(self, actions):
+    def _genesis_motor_targets(self, actions):
         env = self.env
         joint_actions, wheel_actions = actions.split((env.num_joints, env.num_wheels), dim=-1)
         joint_targets = joint_actions * env.env_cfg["joint_pos_scale"] + env.default_joint_pos
         joint_targets = env._constrain_joint_targets(env.domain_rand.offset_joint_targets(joint_targets))
         wheel_targets = wheel_actions * env.env_cfg["wheel_vel_scale"]
+        return joint_targets, wheel_targets
+
+    def _action_rows(self, actions):
+        env = self.env
+        joint_targets, wheel_targets = self.motor_targets(actions)
         targets = torch.cat((joint_targets, wheel_targets), dim=-1)
         feedback = torch.cat((env.measured_joint_pos, env.measured_wheel_vel), dim=-1)
         velocities = torch.cat((env.measured_joint_vel, env.measured_wheel_vel), dim=-1)

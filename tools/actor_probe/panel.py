@@ -1,16 +1,15 @@
-"""Genesis Viewer 面板，只通过请求队列修改仿真。"""
+"""Actor Probe 面板，只通过请求队列修改仿真。"""
 
 import csv
 from io import StringIO
 from math import radians, tan
 
 import numpy as np
-from genesis.ext.pyrender.overlay.plugin import ImGuiOverlayPlugin
 from imgui_bundle import implot
 
 from . import IMU_ANGLE_FIELDS, IMU_POSITION_FIELDS, SIMULATION_SWITCHES
 from .inference import IMU_AXES, IMU_UNITS
-from .pose import RPY_FIELDS
+from .pose_geometry import RPY_FIELDS
 
 
 POSE_CONTROLS = (
@@ -78,9 +77,8 @@ def _imu_plots(samples):
     return plots
 
 
-class ProbeOverlay(ImGuiOverlayPlugin):
+class ProbePanel:
     def __init__(self, session):
-        super().__init__()
         self.session = session
         self.pose_ref = None
         self.command_ref = None
@@ -104,14 +102,12 @@ class ProbeOverlay(ImGuiOverlayPlugin):
         self.plot_signal_index = 0
         self._plot_ctx = None
 
-    def on_close(self):
+    def close(self):
         if self._plot_ctx is not None:
             implot.destroy_context(self._plot_ctx)
             self._plot_ctx = None
-        super().on_close()
 
-    def _render_control_panel(self):
-        imgui = self._imgui
+    def draw(self, imgui, *, dock_right=False):
         session = self.session
         snapshot = session.snapshot
         running = session.running
@@ -124,11 +120,19 @@ class ProbeOverlay(ImGuiOverlayPlugin):
 
         view = imgui.get_main_viewport()
         width = _panel_width(view.work_size.x)
-        height = min(760.0, view.work_size.y - 24.0)
-        position = (view.work_pos.x + max(0.0, view.work_size.x - width - 12.0), view.work_pos.y + 12.0)
-        imgui.set_next_window_pos(position, imgui.Cond_.first_use_ever)
-        imgui.set_next_window_size((width, max(380.0, height)), imgui.Cond_.first_use_ever)
-        visible, _ = imgui.begin("Actor Probe")
+        flags = 0
+        if dock_right:
+            position = (view.work_pos.x + view.work_size.x - width, view.work_pos.y)
+            size = (width, view.work_size.y)
+            condition = imgui.Cond_.always
+            flags = imgui.WindowFlags_.no_move | imgui.WindowFlags_.no_resize | imgui.WindowFlags_.no_collapse
+        else:
+            position = (view.work_pos.x + max(0.0, view.work_size.x - width - 12.0), view.work_pos.y + 12.0)
+            size = (width, max(380.0, min(760.0, view.work_size.y - 24.0)))
+            condition = imgui.Cond_.first_use_ever
+        imgui.set_next_window_pos(position, condition)
+        imgui.set_next_window_size(size, condition)
+        visible, _ = imgui.begin("Actor Probe", flags=flags)
         if visible:
             if imgui.button("Pause" if running else "Run"):
                 session.requests.put(("run", not running))
@@ -350,6 +354,20 @@ class ProbeOverlay(ImGuiOverlayPlugin):
 
 
 def attach_panel(viewer, session):
+    from genesis.ext.pyrender.overlay.plugin import ImGuiOverlayPlugin
+
+    class ProbeOverlay(ImGuiOverlayPlugin):
+        def __init__(self):
+            super().__init__()
+            self.panel = ProbePanel(session)
+
+        def _render_control_panel(self):
+            self.panel.draw(self._imgui)
+
+        def on_close(self):
+            self.panel.close()
+            super().on_close()
+
     robot_pos = session.env.robot.get_pos()[0].cpu().numpy()
     width, height = viewer.res
     with viewer.lock:
@@ -359,4 +377,4 @@ def attach_panel(viewer, session):
         shift = depth * tan(radians(viewer.camera_fov) / 2) * (_panel_width(width) + 12) / height
         pose[:3, 3] += shift * pose[:3, 0]
         viewer.set_camera_pose(pose=pose)
-    return viewer.add_plugin(ProbeOverlay(session))
+    return viewer.add_plugin(ProbeOverlay())

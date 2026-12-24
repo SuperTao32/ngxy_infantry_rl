@@ -68,6 +68,25 @@ class LocomotionRewards:
     def _reward_joint_vel(self):
         return torch.sum(torch.square(self.joint_vel), dim=1)
 
+    def _reward_dof_acc(self):
+        dof_vel = torch.cat((self.joint_vel, self.wheel_vel), dim=-1)
+        return ((dof_vel - self.last_dof_vel) / self.dt).square().sum(dim=-1)
+
+    def _reward_ang_vel_xy(self):
+        return self.base_ang_vel[:, :2].square().sum(dim=-1)
+
+    def _motor_torque_rate(self, motor_slice, torque_limit):
+        delta = self.motor_torque[:, motor_slice] - self.last_motor_torque[:, motor_slice]
+        # 零限幅的电机始终施加零力矩，保留零惩罚并避免除零。
+        normalizer = torch.where(torque_limit == 0.0, 1.0, torque_limit)
+        return (delta / normalizer).square().sum(dim=-1)
+
+    def _reward_joint_torque_rate(self):
+        return self._motor_torque_rate(slice(self.num_joints), self.joint_force_limit)
+
+    def _reward_wheel_torque_rate(self):
+        return self._motor_torque_rate(slice(self.num_joints, None), self.wheel_force_limit)
+
     def _reward_leg_torque_limits(self):
         """对各腿电机的 20 N·m 力矩超限量做平方求和。"""
         leg_torque = self.robot.get_dofs_control_force(self.joints_dof_idx)

@@ -4,16 +4,20 @@ from copy import copy
 
 
 def read_substep_gyro(imu):
-    if imu._delay_ts or imu._options.jitter:
-        # 已配置后端采样延迟的 IMU 按原有采样周期保持最近一次发布的读数。
-        return imu.read().ang_vel
-    return _read_current_measurements(imu)[:, 3:6]
+    return read_substep_imu(imu)[1]
 
 
 def read_substep_acceleration(imu):
+    return read_substep_imu(imu)[0]
+
+
+def read_substep_imu(imu):
     if imu._delay_ts or imu._options.jitter:
-        return imu.read().lin_acc
-    return _read_current_measurements(imu)[:, :3]
+        # 已配置后端采样延迟的 IMU 按原有采样周期保持最近一次发布的读数。
+        sample = imu.read()
+        return sample.lin_acc, sample.ang_vel
+    values = _read_current_measurements(imu)
+    return values[:, :3], values[:, 3:6]
 
 
 def _read_current_measurements(imu):

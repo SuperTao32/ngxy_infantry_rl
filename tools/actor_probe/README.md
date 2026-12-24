@@ -1,5 +1,7 @@
 # Actor 仿真实车对照
 
+在 MuJoCo 中回放同一 checkpoint 时，可使用相同的探针界面和 CSV 格式。 [MuJoCo Sim2Sim](../../src/mujoco/README.md)
+
 在项目根目录运行，选用实车部署策略对应的 checkpoint，训练配置须使用当前 `ngxy_infantry_v1` 框架的物理量观测。工具从同目录的 `cfgs.pkl` 读取车型和策略配置，对照场景使用平地并关闭域随机化、传感器噪声和随机打滑。
 
 ```bash
@@ -19,7 +21,8 @@
   - `Motor torque response` 按 checkpoint 中腿和轮各自的执行器纯延迟和时间常数计算力矩。开启时，未配置电机模型的 checkpoint 使用当前训练配置的电机参数。关闭后使用 Genesis 内置位置和速度控制。
   - 可用 `--action-delay`、`--obs-delay`、`--motor-torque-model` 和对应的 `--no-` 参数覆盖启动状态。`--action-delay-substeps MIN MAX` 和 `--obs-delay-substeps MIN MAX` 可设置范围并开启相应延迟。`--joint-actuator-delay-s` 和 `--wheel-actuator-delay-s` 可分别覆盖两组电机的纯延迟。CSV 同时记录三个开关。
   - 展开 `Leg motor bias (rad)` 可单独调整四个腿电机的关节零点，默认均为 0。正值在动作延迟之后、几何限位之前加到目标角，并从编码器反馈角中扣除。Actor 使用扣除后的关节角计算左右腿长。修改时立即刷新输入、目标和观测延迟历史，复位姿态后保留设置。CSV 中的 `leg_motor_bias_*_rad` 记录每帧的设置值。
-  - 展开 `IMU mount offsets` 可调安装偏差。位置 `X / Y / Z` 以米为单位，相对 checkpoint 的标称位置，轴向为 X 前、Y 左、Z 上。角度 `Roll / Pitch / Yaw` 以度为单位，按右手系旋转 IMU 局部轴。角度偏差会立即反映到策略的角速度和重力投影中。位置偏差通过向心和切向加速度影响加速度计，策略使用的重力方向由姿态计算。两组偏差默认均为 0，复位姿态后保留设置。无界面运行可用 `--imu-pos-offset X Y Z` 和 `--imu-rpy-offset ROLL PITCH YAW`，CSV 中以 `imu_mount_` 为前缀记录设置值。
+  - 展开 `IMU mount offsets` 可调安装偏差。位置 `X / Y / Z` 以米为单位，相对 checkpoint 的标称位置，轴向为 X 前、Y 左、Z 上。角度 `Roll / Pitch / Yaw` 以度为单位，按右手系旋转 IMU 局部轴。角度偏差会立即反映到策略的角速度和重力投影中。位置偏差通过向心和切向加速度影响加速度计。新配置使用与 `infantry-2027` 一致的 1 kHz Mahony 姿态解算，摆放姿态后从新的传感器样本开始估计。交互面板的两组偏差默认均为 0，复位姿态后保留设置。无界面运行可用 `--imu-pos-offset X Y Z` 和 `--imu-rpy-offset ROLL PITCH YAW`，CSV 中以 `imu_mount_` 为前缀记录设置值。
+  - 复现某台真机时，可在 `obs_cfg.imu.euler_zero_deg` 中填写该车的 `GENESIS_IMU_EULER_DEG_OFFSET`。两项依固件顺序对应底盘 pitch、roll 的原始 IMU 欧拉角，单位为度。仿真默认使用 `[0, 0]`，该配置与面板临时添加的偏差可分别设置。
 - `Motor torque output` 默认开启。取消勾选后，从下一控制步起，四个腿电机和两个轮电机同时切到零力矩控制，actor 继续推理。开关在姿态复位后保留，也可用 `--no-torque-output` 从关闭状态启动。
 - `Input` 按从 0 开始的部署输入索引显示。IMU、关节速度、轮速、腿长及指令采用原单位，归一化由策略网络内部执行。关节位置的 `Physical` 是绝对关节角，`Input` 是相对默认关节角的偏差，单位均为 rad。启用 ToF 时，`Input` 沿用各传感器的参考距离处理。
 - `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是控制周期内最后一次实际下发的位置或速度目标，受当前动作延迟开关影响。暂停预览或关闭力矩输出时，`Applied` 留空。

@@ -86,6 +86,7 @@ class ProbeSession:
 
     def __init__(
         self, env, probe, pose, record, *, reset_templates, initial_template=None, torque_output_enabled=True, simulation_overrides=None,
+        sample_motor_torques=None,
     ):
         self.env = env
         self.probe = probe
@@ -95,8 +96,10 @@ class ProbeSession:
         self.requests = SimpleQueue()
         self.running = False
         self.torque_output_enabled = torque_output_enabled
-        self.motor_dof_indices = torch.cat((env.joints_dof_idx, env.wheels_dof_idx))
-        self.zero_motor_torque = env.joint_pos.new_zeros((env.num_envs, self.motor_dof_indices.numel()))
+        self._read_motor_torques = sample_motor_torques if sample_motor_torques is not None else self._genesis_motor_torques
+        if sample_motor_torques is None:
+            self.motor_dof_indices = torch.cat((env.joints_dof_idx, env.wheels_dof_idx))
+            self.zero_motor_torque = env.joint_pos.new_zeros((env.num_envs, self.motor_dof_indices.numel()))
         self.leg_motor_bias = dict.fromkeys(env.env_cfg["joint_names"], 0.0)
         self.imu_mount = dict.fromkeys((*IMU_POSITION_FIELDS, *IMU_ANGLE_FIELDS), 0.0)
         self.steps = 0
@@ -181,14 +184,19 @@ class ProbeSession:
         )
         self.imu_mount = values
 
-    def _sample_motor_torques(self):
-        if not self.torque_output_enabled:
+    def _genesis_motor_torques(self, enabled):
+        if not enabled:
             self.env.robot.control_dofs_force(self.zero_motor_torque, self.motor_dof_indices)
             self.env.joint_motor_torque.zero_()
             self.env.wheel_motor_torque.zero_()
         if self._step_torques is None:
+            return self.env.robot.get_dofs_control_force(self.motor_dof_indices)
+
+    def _sample_motor_torques(self):
+        torques = self._read_motor_torques(self.torque_output_enabled)
+        if self._step_torques is None:
             # 与本帧速度对齐，每拍只记录第一个物理子步使用的力矩。
-            self._step_torques = self.env.robot.get_dofs_control_force(self.motor_dof_indices)
+            self._step_torques = torques
 
     def sample(self, *, advance):
         pose = self.pose.read()
@@ -226,7 +234,7 @@ class ProbeSession:
         with self._plot_lock:
             return tuple(self._plot_history)
 
-    def update(self):
+    def update(self, *, run_steps=1):
         preview = False
         single_steps = 0
         while True:
@@ -280,7 +288,10 @@ class ProbeSession:
                     self.imu_mount = self.imu_mount.copy()
 
         if self.running:
-            self.sample(advance=True)
+            for _ in range(run_steps):
+                self.sample(advance=True)
+            if not run_steps and preview:
+                self.sample(advance=False)
         elif single_steps:
             for _ in range(single_steps):
                 self.sample(advance=True)

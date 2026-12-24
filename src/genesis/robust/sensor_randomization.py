@@ -28,15 +28,16 @@ def default_sensor_randomization_cfg(*, enabled=False):
         "strength": 1.0,
         "tof": default_tof_randomization_cfg(),
         "imu": {
-            "acc_noise": 0.05, "acc_bias": 0.0, "acc_random_walk": 0.0001,
+            "acc_noise": 0.5, "acc_bias": 0.0, "acc_random_walk": 0.005,
             # gyro_bias 可用标量、三轴固定值或按环境、按轴采样的 [min, max]（rad/s）。
-            "gyro_noise": 0.003, "gyro_bias": [-0.03, 0.03], "gyro_random_walk": 0.00001,
+            "gyro_noise": 0.15, "gyro_bias": [-0.015, 0.015], "gyro_random_walk": 0.00001,
+            # 真机先逐毫秒解算，传输延迟由整帧 actor 观测模拟。
             "delay": 0.0, "jitter": 0.0,
             "position_range_m": [[-0.02, 0.02] for _ in range(3)],  # 相对 pos_offset 的局部 XYZ 位移
         },
-        "joint_pos": {"enabled": True, "std": 0.01, "bias_range": [0.0, 0.0]},
-        "joint_vel": {"enabled": True, "std": 0.2, "bias_range": [0.0, 0.0]},
-        "wheel_vel": {"enabled": True, "std": 0.3, "bias_range": [0.0, 0.0]},
+        "joint_pos": {"enabled": True, "std": 0.1, "bias_range": [0.05, 0.05]},
+        "joint_vel": {"enabled": True, "std": 1.5, "bias_range": [0.0, 0.0]},
+        "wheel_vel": {"enabled": True, "std": 2.0, "bias_range": [0.0, 0.0]},
     }
 
 def default_tof_randomization_cfg():

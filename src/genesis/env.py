@@ -13,6 +13,7 @@ from genesis.utils.geom import (
     transform_quat_by_quat,
     xyz_to_quat,
 )
+from genesis.utils.misc import qd_to_torch
 from genesis.vis.keybindings import Key, KeyAction, Keybind
 
 import torch
@@ -29,10 +30,12 @@ from assets.robot.gas_spring import (
 )
 
 from .action_delay import PolicyActionQueue, resolve_action_delay_substeps
+from .actor_observation import actor_observation_components
 from .curriculum import CurriculumManager
 from .observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS, ObservationDelay
 from .sensors.base_contact import BaseContactRegions
-from .sensors.substep_imu import read_substep_acceleration, read_substep_gyro
+from .sensors.imu_gravity import InfantryMahonyGravity, build_imu_gravity_estimator
+from .sensors.substep_imu import read_substep_acceleration, read_substep_gyro, read_substep_imu
 from .robust.dynamics_randomization import DynamicsRandomizationManager, MOTOR_NAMES, SPRING_NAMES
 from .robust.randomization_config import normalize_randomization_config
 from .robust.sensor_randomization import SensorRandomizationManager
@@ -59,6 +62,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
     """一个 Genesis Scene 和 locomotion 控制循环，组合 reset 恢复与跳跃命令输入。"""
 
     _imu_mount_inverse = None
+    _imu_gravity = None
 
     # ============ 初始化与场景 ============
     def __init__(
@@ -361,6 +365,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.springs_dof_idx = self._joint_dof_indices(self.spring_names)
         self.gas_spring_extension_sign = self.init_base_pos.new_tensor(gas_spring_extension_signs(self.robot, self.spring_names))
         self.wheels_dof_idx = self._joint_dof_indices(wheel_names)
+        self._solver_motor_dof_idx = torch.cat((self.joints_dof_idx, self.wheels_dof_idx)) + self.robot.dof_start
         controlled_names = set((*joint_names, *wheel_names, *self.spring_names))
         self.passive_joint_names = tuple(
             joint.name for joint in self.robot.joints if joint.type == gs.JOINT_TYPE.REVOLUTE and joint.name not in controlled_names
@@ -446,6 +451,9 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.wheel_vel = torch.empty((self.num_envs, self.num_wheels), dtype=gs.tc_float, device=gs.device)
         self.joint_motor_torque = torch.zeros_like(self.joint_pos)
         self.wheel_motor_torque = torch.zeros_like(self.wheel_vel)
+        self.motor_torque = self.joint_vel.new_zeros((self.num_envs, self.num_joints + self.num_wheels))
+        self.last_motor_torque = torch.zeros_like(self.motor_torque)
+        self.last_dof_vel = torch.zeros_like(self.motor_torque)
         self._configure_torque_response(env_cfg)
         self.sensor_noise.bind(self._encoder_truth())
         for name, value in self.sensor_noise.measurements.items():
@@ -470,6 +478,12 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         # actor 的 IMU 角速度测量及 critic 使用的无噪声真值。
         self.imu_ang_vel = torch.empty((self.num_envs, 3), dtype=gs.tc_float, device=gs.device)
         self.true_imu_ang_vel = torch.empty_like(self.imu_ang_vel)
+        self._imu_gravity = build_imu_gravity_estimator(obs_cfg, self.imu_ang_vel, self.gravity_magnitude)
+        self._imu_delay_frames = self.imu._delay_ts + int(self.imu._options.jitter > 0)
+        self._imu_reset_step = (
+            torch.empty(self.num_envs, dtype=torch.long, device=self.device)
+            if self._imu_gravity is not None and self._imu_delay_frames else None
+        )
 
         # 接触状态
         self.wheel_contact = torch.zeros((self.num_envs, 2), dtype=gs.tc_float, device=gs.device)
@@ -567,6 +581,10 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.last_actions.copy_(self.actions)
         self.actions.copy_(actions)
         self.action_history_steps.add_(1)
+        # 子步观测也会刷新速度，因此在推进物理前保存上一控制步的真值。
+        torch.cat((self.joint_vel, self.wheel_vel), dim=-1, out=self.last_dof_vel)
+        self.last_motor_torque.copy_(self.motor_torque)
+        self._last_imu_substep = 0
         self._step_control(after_motor_control)
 
         ########### 更新buffer ###########
@@ -589,6 +607,10 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.projected_gravity = transform_by_quat(self.global_gravity_dir, base_quat_inv)
 
         self._read_encoder_feedback()
+        # 读取最后一个物理子步实际施加的限幅力矩，兼容显式电机模型和 Genesis 内置 PD。
+        self.motor_torque = qd_to_torch(
+            self.scene.rigid_solver.dyn_state.dofs.qf_applied, col_mask=self._solver_motor_dof_idx, transpose=True,
+        )
         if self.tof is not None:
             due = self.tof_clock.advance()
             if due.any():
@@ -691,24 +713,21 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             self._observation_delay.reset(env_ids)
 
     def _actor_observation_components(self, commands, jump_phase, *, imu_ang_vel, projected_gravity):
-        # actor：可部署的传感器测量、动作、命令及跳跃条件。
-        return {
-            "imu_ang_vel": imu_ang_vel,  # 3
-            "projected_gravity": projected_gravity,  # 3
-            "joint_pos": self.measured_joint_pos - self.default_joint_pos,  # 4
-            "joint_vel": self.measured_joint_vel,  # 4
-            "wheel_vel": self.measured_wheel_vel,  # 2
-            "leg_length": self.measured_leg_length,  # 2
-            "actions": self.actions,  # 6
-            "tof_distance": self._tof_observation(self.tof_history),
-            "commands": commands,  # 5：速度、偏航速度、高度目标、两维 jump 模式 one-hot
-            "jump_phase": jump_phase,  # 4：时间相位编码
-        }
+        return actor_observation_components(
+            self, commands, jump_phase, imu_ang_vel=imu_ang_vel, projected_gravity=projected_gravity,
+            tof_distance=self._tof_observation(self.tof_history),
+        )
 
     def _record_substep_observation(self, substep):
         self._read_encoder_feedback()
-        imu_ang_vel = read_substep_gyro(self.imu)
-        projected_gravity = transform_by_quat(self.global_gravity_dir, inv_quat(self.robot.get_quat()))
+        if self._imu_gravity is None:
+            imu_ang_vel = read_substep_gyro(self.imu)
+            projected_gravity = transform_by_quat(self.global_gravity_dir, inv_quat(self.robot.get_quat()))
+        else:
+            acceleration, imu_ang_vel = read_substep_imu(self.imu)
+            self._advance_imu_gravity(acceleration, imu_ang_vel, substep)
+            projected_gravity = self._imu_gravity.direction
+            imu_ang_vel = self._actor_gyro(imu_ang_vel)
         jump_mode, jump_phase = self._get_jump_observations()
         commands = torch.concatenate((self.commands, jump_mode), dim=-1)
         components = self._actor_observation_components(
@@ -722,7 +741,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         commands = torch.concatenate((self.commands, jump_mode), dim=-1)
         self.obs_components = self._actor_observation_components(
             commands, jump_phase,
-            imu_ang_vel=self.imu_ang_vel, projected_gravity=self.projected_gravity,
+            imu_ang_vel=self.imu_ang_vel,
+            projected_gravity=self._imu_gravity.direction if self._imu_gravity is not None else self.projected_gravity,
         )
         self.obs_buf = torch.concatenate(tuple(self.obs_components.values()), dim=-1)
         if self._observation_delay is not None:
@@ -926,10 +946,10 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.base_lin_vel[reset_env_ids] = reset_base_lin_vel_body
         self.base_ang_vel[reset_env_ids] = reset_base_ang_vel_body
         self.projected_gravity[reset_env_ids] = reset_projected_gravity
-        self.imu_ang_vel[reset_env_ids] = reset_base_ang_vel_body
         gyro_bias = self.sensor_noise.reset_imu(reset_env_ids)
-        if gyro_bias is not None:
-            self.imu_ang_vel[reset_env_ids] += gyro_bias
+        measured_gyro = reset_base_ang_vel_body if gyro_bias is None else reset_base_ang_vel_body + gyro_bias
+        self.imu_ang_vel[reset_env_ids] = self._actor_gyro(measured_gyro)
+        self._reset_imu_gravity(reset_env_ids)
         self.true_imu_ang_vel[reset_env_ids] = reset_base_ang_vel_body
         self.joint_pos[reset_env_ids] = reset_joint_pos
         self.leg_length[reset_env_ids] = reset_leg_length
@@ -941,7 +961,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         if self._acceleration_gate is not None:
             self._acceleration_gate.reset(reset_env_ids)
         for name in (
-            "joint_vel", "wheel_vel", "gas_spring_force",
+            "joint_vel", "wheel_vel", "gas_spring_force", "motor_torque", "last_motor_torque", "last_dof_vel",
             "wheel_contact", "wheel_normal_force", "wheel_tangential_force", "base_contact", "alive_gate",
             "tilt_out_steps", "base_contact_steps", "target_wheel_vel", "episode_length_buf",
             "actions", "last_actions", "second_last_actions", "action_history_steps",
@@ -1077,12 +1097,13 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.domain_rand.before_step()
         self.wheel_slip.before_step()
         capture_substeps = self._observation_delay.capture_substeps if self._observation_delay else ()
-        if control_at_substeps or capture_substeps:
-            self._step_with_substep_control(control_at_substeps, capture_substeps, after_motor_control)
+        update_imu_at_substeps = isinstance(self._imu_gravity, InfantryMahonyGravity)
+        if control_at_substeps or capture_substeps or update_imu_at_substeps:
+            self._step_with_substep_control(control_at_substeps, capture_substeps, after_motor_control, update_imu_at_substeps)
         else:
             self.scene.step()
 
-    def _step_with_substep_control(self, control_at_substeps, capture_substeps, after_motor_control):
+    def _step_with_substep_control(self, control_at_substeps, capture_substeps, after_motor_control, update_imu_at_substeps):
         solver = self.scene.rigid_solver
         advance = solver.substep
         substeps = 0
@@ -1099,6 +1120,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             substeps += 1
             if substeps in capture_substeps:
                 self._record_substep_observation(substeps)
+            elif update_imu_at_substeps and substeps < self.control_substeps:
+                self._advance_imu_gravity(*read_substep_imu(self.imu), substeps)
 
         # Genesis 1.2 调用刚体求解器推进内部子步，外层 scene.step 负责传感器和外力清理。
         solver.substep = advance_substep
@@ -1191,8 +1214,32 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
     def _update_imu_measurements(self):
         """读取 actor 的 IMU 角速度测量和 critic 使用的无噪声真值。"""
-        self.imu_ang_vel.copy_(self.imu.read().ang_vel)
+        sample = self.imu.read()
+        self.imu_ang_vel.copy_(self._actor_gyro(sample.ang_vel))
         self.true_imu_ang_vel.copy_(self.imu.read_ground_truth().ang_vel)
+        if self._imu_gravity is not None:
+            self._advance_imu_gravity(sample.lin_acc, sample.ang_vel, self.control_substeps)
+
+    def _advance_imu_gravity(self, acceleration, angular_velocity, substep):
+        elapsed = (substep - self._last_imu_substep) * LOW_LEVEL_DT
+        self._last_imu_substep = substep
+        sample_valid = None
+        if self._imu_reset_step is not None:
+            # 后端延迟使用整控制步缓存。子步读取的是上一次发布的 IMU 帧。
+            published_step = self.global_step - int(substep < self.control_substeps)
+            sample_valid = published_step - self._imu_reset_step > self._imu_delay_frames
+        self._imu_gravity.update(acceleration, angular_velocity, elapsed, sample_valid=sample_valid)
+
+    def _actor_gyro(self, angular_velocity):
+        if isinstance(self._imu_gravity, InfantryMahonyGravity):
+            return self._imu_gravity.policy_gyro(angular_velocity)
+        return angular_velocity
+
+    def _reset_imu_gravity(self, env_ids):
+        if self._imu_gravity is not None:
+            self._imu_gravity.reset(env_ids)
+        if self._imu_reset_step is not None:
+            self._imu_reset_step[env_ids] = self.global_step
 
     def set_imu_mount_offsets(self, position_m, rpy_deg):
         """设置相对标称安装位置的平移及相对机身的右手系 RPY。"""
