@@ -4,10 +4,11 @@ from collections.abc import Mapping
 import math
 from pathlib import Path
 
-import numpy as np
 import torch
 from genesis.utils.geom import inv_quat, quat_to_xyz, transform_by_quat, xyz_to_quat
 
+from src.genesis.sensors.imu_gravity import InfantryMahonyGravity
+from src.genesis.sensors.substep_imu import read_static_imu, read_substep_imu
 from src.genesis.tasks.recovery.config import get_reset_pos_cfg
 from src.genesis.tasks.recovery.reset_sampling import RecoveryResetSampler
 from src.genesis.utils.kinematics import compute_leg_angle, compute_leg_length
@@ -21,6 +22,8 @@ class ActorProbePose:
         if env.num_envs != 1:
             raise ValueError("ActorProbePose requires one robot")
         self.env = env
+        self._checkpoint_gravity = env._imu_gravity
+        self._select_gravity_estimator()
         self.upper = env.leg_upper_link_length
         self.lower = env.leg_lower_link_length
         coordinates = {joint.name: joint.qs_idx_local[0] for joint in env.robot.joints if joint.n_qs == 1}
@@ -91,6 +94,43 @@ class ActorProbePose:
         env.robot.set_qpos(qpos, zero_velocity=True)
         self._refresh_observations()
 
+    def _select_gravity_estimator(self):
+        env = self.env
+        if not env.sensor_noise.config["enabled"]:
+            env._imu_gravity = self._checkpoint_gravity
+        elif not isinstance(env._imu_gravity, InfantryMahonyGravity):
+            zero_deg = env.obs_cfg.get("imu", {}).get("euler_zero_deg", (0.0, 0.0))
+            env._imu_gravity = InfantryMahonyGravity(env.imu_ang_vel, zero_deg)
+
+    def set_sensor_noise(self, enabled, *, stationary):
+        """暂停或运行时切换测量误差，立即刷新当前帧和延迟历史。"""
+        env = self.env
+        env_ids = torch.arange(env.num_envs, device=env.device)
+        env.sensor_noise.set_enabled(enabled, env_ids)
+        env._update_encoder_measurements()
+        previous = env._imu_gravity
+        self._select_gravity_estimator()
+        self._refresh_imu(env_ids, stationary=stationary, initialize=env._imu_gravity is not previous)
+        env._reset_observation_history(env_ids)
+        env._update_observations()
+
+    def _refresh_imu(self, env_ids, *, stationary, initialize):
+        env = self.env
+        if initialize:
+            env._reset_imu_gravity(env_ids)
+        if stationary:
+            if not env.sensor_noise.config["enabled"]:
+                env.imu_ang_vel.zero_()
+                return
+            acceleration, gyro = read_static_imu(env.imu, -env.projected_gravity * env.gravity_magnitude)
+        else:
+            acceleration, gyro = read_substep_imu(env.imu)
+        env.imu_lin_acc.copy_(acceleration)
+        env.imu_ang_vel.copy_(env._actor_gyro(gyro))
+        if initialize and env._imu_gravity is not None:
+            # 切换解算器时用当前样本初始化，预览不推进物理时间。
+            env._imu_gravity.update(acceleration, gyro, 0.0)
+
     def _refresh_observations(self):
         env = self.env
         env.base_pos.copy_(env.robot.get_pos())
@@ -114,15 +154,9 @@ class ActorProbePose:
         env.base_contact_regions.reset()
         env._update_encoder_measurements()
 
-        # 暂停时角速度真值为零，测量值包含配置的偏置和噪声。
         env.true_imu_ang_vel.zero_()
-        imu = env.sensor_noise.imu_options(env.imu_cfg)
-        gyro = env.imu_ang_vel
-        gyro.copy_(gyro.new_tensor(imu["gyro_bias"]))
-        std = imu["gyro_noise"]
-        if np.any(std):
-            gyro.add_(torch.randn_like(gyro) * gyro.new_tensor(std))
-        gyro.copy_(env._actor_gyro(gyro))
+        env_ids = torch.arange(env.num_envs, device=env.device)
+        self._refresh_imu(env_ids, stationary=True, initialize=True)
 
         if env.tof is not None:
             env.tof_distances.copy_(env.tof.read(after_reset=True, strength=env.sensor_noise.strength))
@@ -132,8 +166,6 @@ class ActorProbePose:
                 env.true_tof_distances.copy_(env.tof.read_ground_truth(after_reset=True, refresh_context=False))
                 env.true_tof_history.reset(env.true_tof_distances)
         env.return_to_drive()
-        env_ids = torch.arange(env.num_envs, device=env.device)
         env._reset_motor_control(env_ids)
-        env._reset_imu_gravity(env_ids)
         env._reset_observation_history(env_ids)
         env._update_observations()

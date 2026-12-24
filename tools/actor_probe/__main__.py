@@ -25,7 +25,7 @@ from src.genesis.tasks.recovery.reset_pose import RESET_POSE_DIR
 from src.genesis.terrains import default_terrain_cfg
 from src.genesis.tools.run_utils import load_run_configs, resolve_checkpoint, resolve_run_dir
 
-from . import IMU_ANGLE_FIELDS, IMU_POSITION_FIELDS, SIMULATION_SWITCHES
+from . import GENESIS_SIMULATION_SWITCHES, IMU_ANGLE_FIELDS, IMU_POSITION_FIELDS, SIMULATION_SWITCHES
 from .inference import IMU_AXES, IMU_UNITS
 
 if TYPE_CHECKING:
@@ -119,6 +119,8 @@ class ProbeSession:
             "obs_delay": False,
             "motor_torque_model": torque_model_enabled,
         }
+        if hasattr(env, "sensor_noise"):
+            self.simulation_options["sensor_noise"] = env.sensor_noise.config["enabled"]
         self.configure_simulation({
             **self.simulation_options,
             "obs_delay": env.obs_cfg.get("random_delay", False),
@@ -139,6 +141,8 @@ class ProbeSession:
             self.env.wheel_motor_torque.zero_()
         if previous.get("obs_delay") != options["obs_delay"]:
             self.env.set_observation_delay_enabled(options["obs_delay"])
+        if previous.get("sensor_noise") != options.get("sensor_noise"):
+            self.pose.set_sensor_noise(options["sensor_noise"], stationary=not self._has_physics_sample)
         self.simulation_options = options
 
     def reset(self, template=None):
@@ -203,7 +207,9 @@ class ProbeSession:
         actions, frame = self.probe.sample(advance=advance)
         step = self.steps
         torques = None
-        acceleration = tuple(self.env.get_imu_acceleration()[0].cpu().tolist()) if self._has_physics_sample else None
+        acceleration = None
+        if self._has_physics_sample or self.simulation_options.get("sensor_noise"):
+            acceleration = tuple(self.env.get_imu_acceleration()[0].cpu().tolist())
         if advance:
             self._step_torques = None
             _, _, dones, _ = self.env.step(actions, after_motor_control=self._sample_motor_torques)
@@ -324,6 +330,10 @@ def parse_args(argv):
             "--" + name.replace("_", "-"), action=argparse.BooleanOptionalAction, default=None,
             help=f"覆盖 {label} 开关，默认沿用 checkpoint 配置",
         )
+    parser.add_argument(
+        "--sensor-noise", action=argparse.BooleanOptionalAction, default=False,
+        help="启用 IMU 六轴和关节、轮子反馈噪声，默认关闭",
+    )
     add_action_delay_argument(parser)
     add_actuator_delay_arguments(parser)
     add_obs_delay_substeps_argument(parser)
@@ -386,8 +396,14 @@ def main(argv=None):
     apply_action_delay_argument(parser, configs["env_cfg"], args.action_delay_substeps)
     apply_actuator_delay_arguments(parser, configs["env_cfg"], args)
     apply_obs_delay_substeps_argument(parser, configs["obs_cfg"], args.obs_delay_substeps)
-    args.domain_rand = args.sensor_noise = args.wheel_slip = False
+    args.domain_rand = args.wheel_slip = False
     apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
+    # 安装偏差和观测延迟由面板独立控制，ToF 始终使用标称测距。
+    sensors = configs["env_cfg"]["randomization"]["sensors"]
+    sensors["imu"].update(position_range_m=[[0.0, 0.0]] * 3, delay=0.0, jitter=0.0)
+    sensors["tof"]["enabled"] = False
+    for stage in configs["curriculum_cfg"].get("stages", []):
+        stage.get("targets", {}).pop("sensor_noise", None)
     gs.init(backend=gs.cpu if args.cpu else gs.gpu, precision="32", seed=args.seed, logging_level="warning")
     with ExitStack() as stack:
         stack.callback(gs.destroy)
@@ -426,7 +442,7 @@ def main(argv=None):
                 session = ProbeSession(
                     env, ActorProbe(env, policy), ActorProbePose(env), record,
                     reset_templates=templates, initial_template=args.reset_pose, torque_output_enabled=args.torque_output,
-                    simulation_overrides={name: getattr(args, name) for name in SIMULATION_SWITCHES if getattr(args, name) is not None},
+                    simulation_overrides={name: getattr(args, name) for name in GENESIS_SIMULATION_SWITCHES if getattr(args, name) is not None},
                 )
                 if values:
                     session.place(values)
@@ -474,7 +490,7 @@ def print_frame(snapshot):
     print(f"[actor_probe] {mode} {snapshot.step} / {snapshot.time_s:.3f} s")
     print(f"Motor torque output: {'on' if snapshot.torque_output_enabled else 'off'}")
     for name, enabled in snapshot.simulation_options.items():
-        print(f"{SIMULATION_SWITCHES[name]}: {'on' if enabled else 'off'}")
+        print(f"{GENESIS_SIMULATION_SWITCHES[name]}: {'on' if enabled else 'off'}")
     if snapshot.imu_acceleration is not None:
         values = ", ".join(f"{value:.8g}" for value in snapshot.imu_acceleration)
         print(f"IMU acceleration (m/s²) [{values}]")

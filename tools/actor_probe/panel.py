@@ -7,7 +7,7 @@ from math import radians, tan
 import numpy as np
 from imgui_bundle import implot
 
-from . import IMU_ANGLE_FIELDS, IMU_POSITION_FIELDS, SIMULATION_SWITCHES
+from . import GENESIS_SIMULATION_SWITCHES, IMU_ANGLE_FIELDS, IMU_POSITION_FIELDS
 from .inference import IMU_AXES, IMU_UNITS
 from .pose_geometry import RPY_FIELDS
 
@@ -153,7 +153,8 @@ class ProbePanel:
             imgui.separator_text("Commands")
             self._draw_command(imgui)
             imgui.separator_text("Simulation")
-            for name, label in SIMULATION_SWITCHES.items():
+            for name in session.simulation_options:
+                label = GENESIS_SIMULATION_SWITCHES[name]
                 changed, enabled = imgui.checkbox(label, session.simulation_options[name])
                 if changed:
                     session.requests.put(("simulation", (name, enabled)))

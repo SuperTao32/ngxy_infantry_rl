@@ -35,7 +35,7 @@ from .curriculum import CurriculumManager
 from .observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS, ObservationDelay
 from .sensors.base_contact import BaseContactRegions
 from .sensors.imu_gravity import InfantryMahonyGravity, build_imu_gravity_estimator
-from .sensors.substep_imu import read_substep_acceleration, read_substep_gyro, read_substep_imu
+from .sensors.substep_imu import read_substep_gyro, read_substep_imu
 from .robust.dynamics_randomization import DynamicsRandomizationManager, MOTOR_NAMES, SPRING_NAMES
 from .robust.randomization_config import normalize_randomization_config
 from .robust.sensor_randomization import SensorRandomizationManager
@@ -477,6 +477,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
         # actor 的 IMU 角速度测量及 critic 使用的无噪声真值。
         self.imu_ang_vel = torch.empty((self.num_envs, 3), dtype=gs.tc_float, device=gs.device)
+        self.imu_lin_acc = torch.zeros_like(self.imu_ang_vel)
         self.true_imu_ang_vel = torch.empty_like(self.imu_ang_vel)
         self._imu_gravity = build_imu_gravity_estimator(obs_cfg, self.imu_ang_vel, self.gravity_magnitude)
         self._imu_delay_frames = self.imu._delay_ts + int(self.imu._options.jitter > 0)
@@ -1217,6 +1218,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
     def _update_imu_measurements(self):
         """读取 actor 的 IMU 角速度测量和 critic 使用的无噪声真值。"""
         sample = self.imu.read()
+        self.imu_lin_acc.copy_(sample.lin_acc)
         self.imu_ang_vel.copy_(self._actor_gyro(sample.ang_vel))
         self.true_imu_ang_vel.copy_(self.imu.read_ground_truth().ang_vel)
         if self._imu_gravity is not None:
@@ -1265,7 +1267,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
     def get_imu_acceleration(self):
         """读取安装点处、以 IMU 局部轴表示的加速度计测量。"""
-        return self.imu_vector_in_mount(read_substep_acceleration(self.imu))
+        return self.imu_vector_in_mount(self.imu_lin_acc)
 
     def _update_wheel_contact_forces(self, contacts=None):
         """逐接触点分解法向/切向力，再按轮求和并转到机身坐标系，单位 N。"""

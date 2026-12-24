@@ -2,7 +2,7 @@
 
 在 MuJoCo 中回放同一 checkpoint 时，可使用相同的探针界面和 CSV 格式。 [MuJoCo Sim2Sim](../../src/mujoco/README.md)
 
-在项目根目录运行，选用实车部署策略对应的 checkpoint，训练配置须使用当前 `ngxy_infantry_v1` 框架的物理量观测。工具从同目录的 `cfgs.pkl` 读取车型和策略配置，对照场景使用平地并关闭域随机化、传感器噪声和随机打滑。
+在项目根目录运行，选用实车部署策略对应的 checkpoint，训练配置须使用当前 `ngxy_infantry_v1` 框架的物理量观测。工具从同目录的 `cfgs.pkl` 读取车型和策略配置，对照场景使用平地，默认关闭域随机化、传感器噪声和随机打滑。
 
 ```bash
 .venv/bin/python -m tools.actor_probe \
@@ -16,6 +16,9 @@
 - 新车型可在 `Pose` 中选 `Default pose` 或 [复位目录](../../src/genesis/tasks/recovery/reset_pos/ngxy_infantry_v1) 里的 `pose_leg_*` 模板，再点 `Reset pose`。模板按完整关节姿态复位，并使用训练中的离地校正。复位后暂停并清空策略记忆。
 - `Commands` 可输入当前前进速度、偏航角速度和目标高度。`Step` 执行一个控制周期，`Run` 连续执行。每帧记录推理开始时的姿态和实际送入策略的观测。
 - `Simulation` 中可独立切换 `Action delay`、`Observation delay` 和 `Motor torque response`。启动时沿用 checkpoint 的开关状态，运行中切换无需复位姿态。
+  - Genesis 的 `Sensor noise` 默认关闭，可在面板中切换，或用 `--sensor-noise` 启动。切换时立即刷新观测和延迟历史，CSV 的 `sensor_noise` 记录每帧状态。噪声幅度使用 checkpoint 的 `env_cfg.randomization.sensors`，开启时按配置的 `strength` 采样。
+  - IMU 对三轴加速度和三轴角速度施加噪声、偏置和随机游走。关节位置、关节速度和轮速使用各自的编码器噪声和偏置，腿长由测量角度计算。安装偏差和延迟由各自的设置控制，ToF 使用标称测距。
+  - 开启 `Sensor noise` 时，所有 checkpoint 都使用 1 kHz Mahony 解算重力投影，并按底盘固件转换角速度。关闭时恢复 checkpoint 的解算方式。旧配置缺少 `imu_projected_gravity` 时，关闭噪声后使用机身姿态计算重力投影。
   - `Action delay` 使用 checkpoint 的策略应用延迟范围，单位为 1 ms 底层控制拍。每次 Actor 发布时为整条动作采样一次。旧配置缺少范围时延迟一个策略周期。关闭后，动作在第一底层拍生效。
   - `Observation delay` 开启时，每个控制周期按 checkpoint 的 `obs_cfg.obs_delay_substeps` 随机回看，默认物理步长为 1 ms。`Input` 显示实际送入策略的那一帧，`Physical` 显示当前测量值。启用和复位时以当前观测填充历史。
   - `Motor torque response` 按 checkpoint 中腿和轮各自的执行器纯延迟和时间常数计算力矩。开启时，未配置电机模型的 checkpoint 使用当前训练配置的电机参数。关闭后使用 Genesis 内置位置和速度控制。
@@ -28,7 +31,7 @@
 - `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是控制周期内最后一次实际下发的位置或速度目标，受当前动作延迟开关影响。暂停预览或关闭力矩输出时，`Applied` 留空。
 - `Plots` 实时显示最近 5 秒的仿真数据。可分别勾选左腿、右腿、左轮和右轮，也可点击各图的图例来隐藏 `Target` 或 `Feedback`。目标与 `Output` 的 `Target` 一致，反馈来自同一推理帧的测量值。每条腿显示前后两个电机的绝对关节角（rad），左右轮分别显示角速度（rad/s）。暂停时历史停止滚动，单步仍会更新曲线。重置或手动摆放姿态会清空曲线并显示新的预览点。
 - `Plots` 的 `Signal` 下拉框可切换到 `Velocity` 或 `Motor torque`。`Velocity` 显示腿关节和轮子的测量角速度（rad/s）。`Motor torque` 显示第一个物理子步开始前的电机控制力矩（N·m）。力矩需要实际步进才能采集，关闭 `Motor torque output` 后继续步进会记录零力矩。
-- 在 `Plots → Signal → IMU` 可查看 IMU 局部轴上的 `imu_ang_vel`（rad/s）、`projected_gravity`（无量纲）和 `imu_lin_acc`（m/s²）。角速度和重力投影对应同一推理帧的 `Input` 页 `Physical` 读数。加速度计曲线和 CSV 的 `imu_lin_acc_*_m_s2` 从物理步进后开始记录。可点击 `x`、`y`、`z` 图例隐藏单个轴。
+- 在 `Plots → Signal → IMU` 可查看 IMU 局部轴上的 `imu_ang_vel`（rad/s）、`projected_gravity`（无量纲）和 `imu_lin_acc`（m/s²）。角速度和重力投影对应同一推理帧的 `Input` 页 `Physical` 读数。开启传感器噪声后，静态预览也会显示加速度计测量，并写入 CSV 的 `imu_lin_acc_*_m_s2`。关闭噪声时从物理步进后开始记录。可点击 `x`、`y`、`z` 图例隐藏单个轴。
 - `Copy frame CSV` 复制当前显示的一帧，`--output` 持续记录预览帧和物理步。用 `obs_*_input` 和 `action_*_raw` 与实车部署日志按索引对照，`torque_output_enabled` 记录该帧的开关状态。
 
 无图形窗口时，可以固定姿态并导出相同格式的 CSV。可用 `--reset-pose pose_leg_bf` 从指定模板启动，再用姿态参数微调。`--steps` 指定继续执行的物理步数，省略时只做一次静态推理。

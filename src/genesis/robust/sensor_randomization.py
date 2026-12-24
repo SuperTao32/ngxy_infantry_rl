@@ -162,6 +162,17 @@ class SensorRandomizationManager:
         self._gyro_bias_samples = None
         self._imu_positions = None
 
+    def set_enabled(self, enabled, env_ids):
+        """运行时切换噪声。重新开启时从新的偏置和零漂移开始。"""
+        if self.config["enabled"] == enabled:
+            return
+        self.config["enabled"] = enabled
+        self.apply_curriculum({})
+        if self.imu is not None:
+            self.imu._shared_metadata._cur_random_walk.zero_()
+            if enabled:
+                self.reset_imu(env_ids)
+
     def apply_curriculum(self, values):
         """只覆盖幅度；总开关仍由配置/命令行控制，已有测量在下一拍更新。"""
         unknown = set(values).difference({"strength"})
@@ -240,7 +251,7 @@ class SensorRandomizationManager:
         metadata = imu._shared_metadata
         for name in ("noise", "bias", "random_walk"):
             setattr(metadata, name, getattr(metadata, name).clone())
-        if self._gyro_bias_range is not None and self.config["enabled"]:
+        if self._gyro_bias_range is not None:
             self._gyro_bias_samples = metadata.bias.new_zeros((metadata.bias.shape[0], 3))
         position_range = self.config["imu"]["position_range_m"]
         if self.config["enabled"] and any(any(bounds) for bounds in position_range):
@@ -263,7 +274,7 @@ class SensorRandomizationManager:
                 position = position + self.strength * (low + draw * (high - low))
             self._imu_positions[env_ids] = position
         samples = self._gyro_bias_samples
-        if samples is None:
+        if samples is None or not self.config["enabled"]:
             return None
         values = samples.new_empty((env_ids.numel(), 3)).uniform_(*self._gyro_bias_range)
         samples[env_ids] = values
