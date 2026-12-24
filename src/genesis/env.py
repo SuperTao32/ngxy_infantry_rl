@@ -11,6 +11,7 @@ from genesis.utils.geom import (
     quat_to_xyz,
     transform_by_quat,
     transform_quat_by_quat,
+    xyz_to_quat,
 )
 from genesis.vis.keybindings import Key, KeyAction, Keybind
 
@@ -31,7 +32,7 @@ from .action_delay import PolicyActionQueue, resolve_action_delay_substeps
 from .curriculum import CurriculumManager
 from .observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS, ObservationDelay
 from .sensors.base_contact import BaseContactRegions
-from .sensors.substep_imu import read_substep_gyro
+from .sensors.substep_imu import read_substep_acceleration, read_substep_gyro
 from .robust.dynamics_randomization import DynamicsRandomizationManager, MOTOR_NAMES, SPRING_NAMES
 from .robust.randomization_config import normalize_randomization_config
 from .robust.sensor_randomization import SensorRandomizationManager
@@ -56,6 +57,8 @@ LOW_LEVEL_DT = 0.001
 
 class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
     """一个 Genesis Scene 和 locomotion 控制循环，组合 reset 恢复与跳跃命令输入。"""
+
+    _imu_mount_inverse = None
 
     # ============ 初始化与场景 ============
     def __init__(
@@ -726,6 +729,11 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             self.obs_buf = self._observation_delay.update(self.obs_buf, advance=advance_delay)
             widths = [component.shape[-1] for component in self.obs_components.values()]
             self.obs_components = dict(zip(self.obs_components, self.obs_buf.split(widths, dim=-1), strict=True))
+        if self._imu_mount_inverse is not None:
+            # 历史保存标称轴读数，安装角度修改后仍使用同一延迟帧。
+            for name in ("imu_ang_vel", "projected_gravity"):
+                self.obs_components[name] = self.imu_vector_in_mount(self.obs_components[name])
+            self.obs_buf = torch.concatenate(tuple(self.obs_components.values()), dim=-1)
 
         # critic：与 actor 对齐的通道显式使用真值，再追加特权状态。
         # 未启用 jump 时保留零通道；ToF 课程同时控制 actor/critic 的固定宽度输入。
@@ -1158,6 +1166,12 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.wheel_vel = self.robot.get_dofs_velocity(self.wheels_dof_idx)
         self._update_encoder_measurements()
 
+    def set_fixed_motor_offsets(self, offsets):
+        self.domain_rand.set_fixed_motor_offsets(offsets)
+        self._update_encoder_measurements()
+        self._reset_observation_history(slice(None))
+        self._update_observations()
+
     def _update_encoder_measurements(self, reset_env_ids=None):
         # 在读出时采样噪声；reset 仅刷新被重置的环境。
         if reset_env_ids is None:
@@ -1165,6 +1179,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         else:
             self.sensor_noise.reset(reset_env_ids, self._encoder_truth())
         selected = slice(None) if reset_env_ids is None else reset_env_ids
+        self.domain_rand.correct_joint_feedback(self.measured_joint_pos, selected)
         measured_pos = self.measured_joint_pos[selected]
         self.measured_leg_length[selected] = compute_leg_length(
             measured_pos,
@@ -1178,6 +1193,30 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         """读取 actor 的 IMU 角速度测量和 critic 使用的无噪声真值。"""
         self.imu_ang_vel.copy_(self.imu.read().ang_vel)
         self.true_imu_ang_vel.copy_(self.imu.read_ground_truth().ang_vel)
+
+    def set_imu_mount_offsets(self, position_m, rpy_deg):
+        """设置相对标称安装位置的平移及相对机身的右手系 RPY。"""
+        translation = self.imu_ang_vel.new_tensor(position_m)
+        angles = self.imu_ang_vel.new_tensor(rpy_deg)
+        if translation.shape != (3,) or angles.shape != (3,) or not torch.cat((translation, angles)).isfinite().all():
+            raise ValueError("IMU mount offsets require three finite position values and three finite angles.")
+        position = translation + translation.new_tensor(self.imu_cfg.get("pos_offset", (0.0, 0.0, 0.0)))
+        if not position.isfinite().all():
+            raise ValueError("IMU mounting position exceeds the simulator's numeric range.")
+        angles = angles.fmod(360.0)
+        self.imu.set_pos_offset(position)
+        # 后端读数保留机身轴，在策略入口用固定逆旋转转换到 IMU 的局部轴。
+        self._imu_mount_inverse = inv_quat(xyz_to_quat(angles, rpy=True, degrees=True)) if angles.any() else None
+        self._update_observations()
+
+    def imu_vector_in_mount(self, vector):
+        if self._imu_mount_inverse is None:
+            return vector
+        return transform_by_quat(vector, self._imu_mount_inverse)
+
+    def get_imu_acceleration(self):
+        """读取安装点处、以 IMU 局部轴表示的加速度计测量。"""
+        return self.imu_vector_in_mount(read_substep_acceleration(self.imu))
 
     def _update_wheel_contact_forces(self, contacts=None):
         """逐接触点分解法向/切向力，再按轮求和并转到机身坐标系，单位 N。"""

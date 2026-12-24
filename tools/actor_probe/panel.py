@@ -8,7 +8,7 @@ import numpy as np
 from genesis.ext.pyrender.overlay.plugin import ImGuiOverlayPlugin
 from imgui_bundle import implot
 
-from . import SIMULATION_SWITCHES
+from . import IMU_ANGLE_FIELDS, IMU_POSITION_FIELDS, SIMULATION_SWITCHES
 from .inference import IMU_AXES, IMU_UNITS
 from .pose import RPY_FIELDS
 
@@ -69,7 +69,7 @@ def _draw_table(imgui, name, columns, rows):
 
 def _imu_plots(samples):
     plots = []
-    for group, unit in IMU_UNITS.items():
+    for group, unit in (*IMU_UNITS.items(), ("imu_lin_acc", "m/s²")):
         series = []
         for axis in IMU_AXES:
             channel = f"{group}.{axis}"
@@ -85,9 +85,11 @@ class ProbeOverlay(ImGuiOverlayPlugin):
         self.pose_ref = None
         self.command_ref = None
         self.leg_motor_bias_ref = None
+        self.imu_mount_ref = None
         self.pose_draft = {}
         self.command_draft = []
         self.leg_motor_bias_draft = {}
+        self.imu_mount_draft = {}
         self.reset_options = (None, *session.reset_templates)
         self.reset_labels = ("Default pose", *session.reset_templates)
         self.reset_index = self.reset_options.index(session.reset_template)
@@ -155,6 +157,7 @@ class ProbeOverlay(ImGuiOverlayPlugin):
             if changed:
                 session.requests.put(("torque_output", enabled))
             self._draw_leg_motor_bias(imgui)
+            self._draw_imu_mount(imgui)
             if session.error:
                 imgui.text_wrapped(session.error)
 
@@ -223,6 +226,26 @@ class ProbeOverlay(ImGuiOverlayPlugin):
             imgui.end_table()
         if changes:
             self.session.requests.put(("leg_motor_bias", changes))
+
+    def _draw_imu_mount(self, imgui):
+        if not imgui.collapsing_header("IMU mount offsets"):
+            return
+        mount = self.session.imu_mount
+        if mount is not self.imu_mount_ref:
+            self.imu_mount_ref = mount
+            self.imu_mount_draft = mount.copy()
+        changes = {}
+        for keys, label, speed, display in (
+            (IMU_POSITION_FIELDS, "X / Y / Z (m)", 0.001, "%.4f"),
+            (IMU_ANGLE_FIELDS, "Roll / Pitch / Yaw (deg)", 0.2, "%.2f"),
+        ):
+            imgui.set_next_item_width(225.0)
+            edited, values = imgui.drag_float3(label, [self.imu_mount_draft[key] for key in keys], speed, format=display)
+            if edited:
+                changes.update(zip(keys, values, strict=True))
+        if changes:
+            self.imu_mount_draft.update(changes)
+            self.session.requests.put(("imu_mount", changes))
 
     def _draw_actor(self, imgui, frame, running):
         if imgui.begin_tab_bar("actor_io"):

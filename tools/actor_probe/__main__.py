@@ -25,8 +25,8 @@ from src.genesis.tasks.recovery.reset_pose import RESET_POSE_DIR
 from src.genesis.terrains import default_terrain_cfg
 from src.genesis.tools.run_utils import load_run_configs, resolve_checkpoint, resolve_run_dir
 
-from . import SIMULATION_SWITCHES
-from .inference import IMU_UNITS
+from . import IMU_ANGLE_FIELDS, IMU_POSITION_FIELDS, SIMULATION_SWITCHES
+from .inference import IMU_AXES, IMU_UNITS
 
 if TYPE_CHECKING:
     from .inference import ActionRow, ActorProbeFrame
@@ -47,13 +47,18 @@ class Snapshot:
     torque_output_enabled: bool = True
     simulation_options: dict[str, bool] = field(default_factory=dict)
     leg_motor_bias: dict[str, float] = field(default_factory=dict)
+    imu_mount: dict[str, float] = field(default_factory=dict)
+    imu_acceleration: tuple[float, float, float] | None = None
 
     def csv_row(self):
         row = {
             "step": self.step, "sim_time_s": self.time_s, "mode": "preview" if self.preview else "step",
             "torque_output_enabled": self.torque_output_enabled, **self.simulation_options, **self.pose,
             **{f"leg_motor_bias_{name}_rad": value for name, value in self.leg_motor_bias.items()},
+            **{f"imu_mount_{name}": value for name, value in self.imu_mount.items()},
         }
+        for axis, value in zip(IMU_AXES, self.imu_acceleration or (None,) * 3, strict=True):
+            row[f"imu_lin_acc_{axis}_m_s2"] = value
         for obs in self.frame.observations:
             key = f"obs_{obs.index:03d}_{obs.name}"
             row[f"{key}_physical"] = obs.physical
@@ -93,6 +98,7 @@ class ProbeSession:
         self.motor_dof_indices = torch.cat((env.joints_dof_idx, env.wheels_dof_idx))
         self.zero_motor_torque = env.joint_pos.new_zeros((env.num_envs, self.motor_dof_indices.numel()))
         self.leg_motor_bias = dict.fromkeys(env.env_cfg["joint_names"], 0.0)
+        self.imu_mount = dict.fromkeys((*IMU_POSITION_FIELDS, *IMU_ANGLE_FIELDS), 0.0)
         self.steps = 0
         self.error = ""
         self.visual_dirty = True
@@ -139,6 +145,7 @@ class ProbeSession:
         self.command = tuple(self.env.commands[0, :3].tolist())
         self.reset_template = template
         self.running = False
+        self._has_physics_sample = False
         self.visual_dirty = True
         with self._plot_lock:
             self._plot_history.clear()
@@ -147,6 +154,7 @@ class ProbeSession:
         self.pose.apply(values)
         self.probe.reset()
         self.editor_pose = {**self.editor_pose, **values}
+        self._has_physics_sample = False
         self.visual_dirty = True
         with self._plot_lock:
             self._plot_history.clear()
@@ -161,8 +169,17 @@ class ProbeSession:
 
     def set_leg_motor_bias(self, changes):
         values = {**self.leg_motor_bias, **changes}
-        self.env.domain_rand.set_fixed_motor_offsets(tuple(values.values()))
+        self.env.set_fixed_motor_offsets(tuple(values.values()))
         self.leg_motor_bias = values
+
+    def set_imu_mount(self, changes):
+        if changes.keys() - self.imu_mount.keys():
+            raise ValueError("Unknown IMU mount offset field.")
+        values = {**self.imu_mount, **changes}
+        self.env.set_imu_mount_offsets(
+            tuple(values[key] for key in IMU_POSITION_FIELDS), tuple(values[key] for key in IMU_ANGLE_FIELDS),
+        )
+        self.imu_mount = values
 
     def _sample_motor_torques(self):
         if not self.torque_output_enabled:
@@ -178,9 +195,11 @@ class ProbeSession:
         actions, frame = self.probe.sample(advance=advance)
         step = self.steps
         torques = None
+        acceleration = tuple(self.env.get_imu_acceleration()[0].cpu().tolist()) if self._has_physics_sample else None
         if advance:
             self._step_torques = None
             _, _, dones, _ = self.env.step(actions, after_motor_control=self._sample_motor_torques)
+            self._has_physics_sample = True
             if self._step_torques is not None:
                 torques = tuple(self._step_torques[0].cpu().tolist())
             if self.torque_output_enabled:
@@ -190,9 +209,12 @@ class ProbeSession:
         snapshot = Snapshot(
             step, step * self.env.dt, not advance, pose, frame,
             torque_output_enabled=self.torque_output_enabled, simulation_options=self.simulation_options, leg_motor_bias=self.leg_motor_bias,
+            imu_mount=self.imu_mount, imu_acceleration=acceleration,
         )
         self.snapshot = snapshot
         imu = {row.name: row.physical for row in frame.observations if row.name.partition(".")[0] in IMU_UNITS}
+        if acceleration is not None:
+            imu.update((f"imu_lin_acc.{axis}", value) for axis, value in zip(IMU_AXES, acceleration, strict=True))
         with self._plot_lock:
             # 暂停时的预览和随后执行的同一拍共用时间戳。
             if self._plot_history and self._plot_history[-1].time_s == snapshot.time_s:
@@ -243,6 +265,10 @@ class ProbeSession:
                     self.set_leg_motor_bias(value)
                     self.error = ""
                     preview = True
+                elif request == "imu_mount":
+                    self.set_imu_mount(value)
+                    self.error = ""
+                    preview = True
             except ValueError as exc:
                 self.error = str(exc)
                 if request == "pose":
@@ -250,6 +276,8 @@ class ProbeSession:
                     self.editor_pose = self.editor_pose.copy()
                 elif request == "leg_motor_bias":
                     self.leg_motor_bias = self.leg_motor_bias.copy()
+                elif request == "imu_mount":
+                    self.imu_mount = self.imu_mount.copy()
 
         if self.running:
             self.sample(advance=True)
@@ -294,6 +322,8 @@ def parse_args(argv):
     parser.add_argument("--height", type=float, help="初始车身高度，单位为米")
     parser.add_argument("--left-leg", nargs=2, type=float, metavar=("ANGLE_DEG", "LENGTH_M"))
     parser.add_argument("--right-leg", nargs=2, type=float, metavar=("ANGLE_DEG", "LENGTH_M"))
+    parser.add_argument("--imu-pos-offset", nargs=3, type=float, metavar=("X", "Y", "Z"), help="IMU 安装位置偏差，单位为米")
+    parser.add_argument("--imu-rpy-offset", nargs=3, type=float, metavar=("ROLL", "PITCH", "YAW"), help="IMU 安装角度偏差，单位为度")
     parser.add_argument(
         "--command", nargs=3, type=float, metavar=("VX", "WZ", "HEIGHT"),
         help="前进速度 (m/s)、偏航角速度 (rad/s)、高度指令 (m)",
@@ -389,6 +419,13 @@ def main(argv=None):
                 )
                 if values:
                     session.place(values)
+                imu_mount = {}
+                if args.imu_pos_offset is not None:
+                    imu_mount.update(zip(IMU_POSITION_FIELDS, args.imu_pos_offset, strict=True))
+                if args.imu_rpy_offset is not None:
+                    imu_mount.update(zip(IMU_ANGLE_FIELDS, args.imu_rpy_offset, strict=True))
+                if imu_mount:
+                    session.set_imu_mount(imu_mount)
                 if args.command is not None:
                     session.set_command(args.command)
             except ValueError as exc:
@@ -427,6 +464,9 @@ def print_frame(snapshot):
     print(f"Motor torque output: {'on' if snapshot.torque_output_enabled else 'off'}")
     for name, enabled in snapshot.simulation_options.items():
         print(f"{SIMULATION_SWITCHES[name]}: {'on' if enabled else 'off'}")
+    if snapshot.imu_acceleration is not None:
+        values = ", ".join(f"{value:.8g}" for value in snapshot.imu_acceleration)
+        print(f"IMU acceleration (m/s²) [{values}]")
     print(tabulate(
         ((row.index, row.name, row.unit, row.physical, row.input) for row in snapshot.frame.observations),
         headers=("Index", "Observation", "Unit", "Physical", "Input"), floatfmt=".8g",

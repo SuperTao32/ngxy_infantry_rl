@@ -18,13 +18,14 @@
   - `Observation delay` 开启时，每个控制周期按 checkpoint 的 `obs_cfg.obs_delay_substeps` 随机回看，默认物理步长为 1 ms。`Input` 显示实际送入策略的那一帧，`Physical` 显示当前测量值。启用和复位时以当前观测填充历史。
   - `Motor torque response` 按 checkpoint 中腿和轮各自的执行器纯延迟和时间常数计算力矩。开启时，未配置电机模型的 checkpoint 使用当前训练配置的电机参数。关闭后使用 Genesis 内置位置和速度控制。
   - 可用 `--action-delay`、`--obs-delay`、`--motor-torque-model` 和对应的 `--no-` 参数覆盖启动状态。`--action-delay-substeps MIN MAX` 和 `--obs-delay-substeps MIN MAX` 可设置范围并开启相应延迟。`--joint-actuator-delay-s` 和 `--wheel-actuator-delay-s` 可分别覆盖两组电机的纯延迟。CSV 同时记录三个开关。
-  - 展开 `Leg motor bias (rad)` 可单独调整四个腿电机的目标角偏置，默认均为 0。正值增大对应关节的目标角，偏置在动作延迟之后、几何限位之前叠加。暂停时 `Target` 立即刷新，步进或运行时应用到电机控制，复位姿态后保留。CSV 中的 `leg_motor_bias_*_rad` 记录每帧的设置值。
+  - 展开 `Leg motor bias (rad)` 可单独调整四个腿电机的关节零点，默认均为 0。正值在动作延迟之后、几何限位之前加到目标角，并从编码器反馈角中扣除。Actor 使用扣除后的关节角计算左右腿长。修改时立即刷新输入、目标和观测延迟历史，复位姿态后保留设置。CSV 中的 `leg_motor_bias_*_rad` 记录每帧的设置值。
+  - 展开 `IMU mount offsets` 可调安装偏差。位置 `X / Y / Z` 以米为单位，相对 checkpoint 的标称位置，轴向为 X 前、Y 左、Z 上。角度 `Roll / Pitch / Yaw` 以度为单位，按右手系旋转 IMU 局部轴。角度偏差会立即反映到策略的角速度和重力投影中。位置偏差通过向心和切向加速度影响加速度计，策略使用的重力方向由姿态计算。两组偏差默认均为 0，复位姿态后保留设置。无界面运行可用 `--imu-pos-offset X Y Z` 和 `--imu-rpy-offset ROLL PITCH YAW`，CSV 中以 `imu_mount_` 为前缀记录设置值。
 - `Motor torque output` 默认开启。取消勾选后，从下一控制步起，四个腿电机和两个轮电机同时切到零力矩控制，actor 继续推理。开关在姿态复位后保留，也可用 `--no-torque-output` 从关闭状态启动。
 - `Input` 按从 0 开始的部署输入索引显示。IMU、关节速度、轮速、腿长及指令采用原单位，归一化由策略网络内部执行。关节位置的 `Physical` 是绝对关节角，`Input` 是相对默认关节角的偏差，单位均为 rad。启用 ToF 时，`Input` 沿用各传感器的参考距离处理。
 - `Output` 里的 `Raw` 是 actor 原始动作，`Target` 是该动作经缩放和约束换算后的电机目标。`Applied` 是控制周期内最后一次实际下发的位置或速度目标，受当前动作延迟开关影响。暂停预览或关闭力矩输出时，`Applied` 留空。
 - `Plots` 实时显示最近 5 秒的仿真数据。可分别勾选左腿、右腿、左轮和右轮，也可点击各图的图例来隐藏 `Target` 或 `Feedback`。目标与 `Output` 的 `Target` 一致，反馈来自同一推理帧的测量值。每条腿显示前后两个电机的绝对关节角（rad），左右轮分别显示角速度（rad/s）。暂停时历史停止滚动，单步仍会更新曲线。重置或手动摆放姿态会清空曲线并显示新的预览点。
 - `Plots` 的 `Signal` 下拉框可切换到 `Velocity` 或 `Motor torque`。`Velocity` 显示腿关节和轮子的测量角速度（rad/s）。`Motor torque` 显示第一个物理子步开始前的电机控制力矩（N·m）。力矩需要实际步进才能采集，关闭 `Motor torque output` 后继续步进会记录零力矩。
-- 在 `Plots → Signal → IMU` 可查看 `imu_ang_vel`（角速度，rad/s）和 `projected_gravity`（机身坐标系下的重力投影，无量纲）。曲线对应同一推理帧的 `Input` 页 `Physical` 读数，可点击 `x`、`y`、`z` 图例隐藏单个轴。
+- 在 `Plots → Signal → IMU` 可查看 IMU 局部轴上的 `imu_ang_vel`（rad/s）、`projected_gravity`（无量纲）和 `imu_lin_acc`（m/s²）。角速度和重力投影对应同一推理帧的 `Input` 页 `Physical` 读数。加速度计曲线和 CSV 的 `imu_lin_acc_*_m_s2` 从物理步进后开始记录。可点击 `x`、`y`、`z` 图例隐藏单个轴。
 - `Copy frame CSV` 复制当前显示的一帧，`--output` 持续记录预览帧和物理步。用 `obs_*_input` 和 `action_*_raw` 与实车部署日志按索引对照，`torque_output_enabled` 记录该帧的开关状态。
 
 无图形窗口时，可以固定姿态并导出相同格式的 CSV。可用 `--reset-pose pose_leg_bf` 从指定模板启动，再用姿态参数微调。`--steps` 指定继续执行的物理步数，省略时只做一次静态推理。

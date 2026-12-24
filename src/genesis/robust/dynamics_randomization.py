@@ -337,12 +337,17 @@ class DynamicsRandomizationManager:
                 motor.set_response(env_ids, delay_s=(motor.delay_s + offset).clamp_min_(0.0), time_constant_s=motor.time_constant_s * ratio)
 
     def set_fixed_motor_offsets(self, offsets):
-        """为各腿电机设置固定的目标角偏置（rad），物理 reset 时保留。"""
+        """为各腿电机设置固定的关节零点偏移（rad），物理 reset 时保留。"""
         values = self.motor_offsets.new_tensor(offsets)
         if values.shape != self.motor_offsets.shape[1:] or not values.isfinite().all():
             raise ValueError("Leg motor bias must contain one finite radian value per joint.")
         self.motor_offsets.copy_(values)
         self._motor_offsets_fixed = True
+
+    def correct_joint_feedback(self, joint_pos, selected):
+        """固定零点抬高仿真目标角，在编码器反馈中扣除同一偏移。"""
+        if self._motor_offsets_fixed:
+            joint_pos[selected] -= self.motor_offsets[selected]
 
     def offset_joint_targets(self, targets):
         """rad 偏移在动作延迟之后、几何限位之前加入；轮速目标保持原单位。"""

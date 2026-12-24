@@ -89,7 +89,7 @@ class ActorProbe:
         env = self.env
         mixed_units = ("m/s", "rad/s", "m") + ("",) * len(MODE_NAMES)
         groups = {
-            **{group: (IMU_AXES, unit, getattr(env, group)[0]) for group, unit in IMU_UNITS.items()},
+            **{group: (IMU_AXES, unit, env.imu_vector_in_mount(getattr(env, group))[0]) for group, unit in IMU_UNITS.items()},
             "joint_pos": (self.joint_names, "rad", env.measured_joint_pos[0]),
             "joint_vel": (self.joint_names, "rad/s", env.measured_joint_vel[0]),
             "wheel_vel": (self.wheel_names, "rad/s", env.measured_wheel_vel[0]),
