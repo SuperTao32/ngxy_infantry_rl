@@ -33,6 +33,9 @@ class RecoveryRewards(RewardBuffer):
     def _reward_balance(self):
         return self.env.projected_gravity[:, :2].square().sum(dim=1)
 
+    def _reward_oscillation(self):
+        return 1.0 - self.env.acceleration_gate
+
     def _reward_leg_angle(self):
         tolerance = math.radians(self.config["leg_angle_tolerance_deg"])
         excess = (self.env.leg_angle.abs() - tolerance).clamp_min(0.0)

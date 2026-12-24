@@ -399,8 +399,9 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand1",
-                "start_iteration": 3000,
+                "start_iteration": 4000,
                 "targets": {
+                    "recovery": {"probability": 0.30},
                     "domain_rand": {
                         "strength": 0.4,
                     },
@@ -414,7 +415,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand2",
-                "start_iteration": 4000,
+                "start_iteration": 5000,
                 "targets": {
                     "domain_rand": {
                         "strength": 0.7,
@@ -429,7 +430,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand3",
-                "start_iteration": 5000,
+                "start_iteration": 6000,
                 "targets": {
                     "domain_rand": {
                         "strength": 1.0,
