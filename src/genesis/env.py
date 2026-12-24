@@ -1133,12 +1133,14 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             raise RuntimeError(f"Genesis ran {substeps} rigid substeps, expected {self.control_substeps}")
 
     def _apply_motor_control(self):
+        # 与 actor 共用编码器零偏。目标减零偏等价于用带零偏的位置反馈做 PD。
+        joint_pd_target = self.target_joint_pos - self.sensor_noise.biases["joint_pos"]
         if self._joint_motor is None:
-            self.robot.control_dofs_position(self.target_joint_pos, self.joints_dof_idx)
+            self.robot.control_dofs_position(joint_pd_target, self.joints_dof_idx)
         else:
             joint_pos = self.robot.get_dofs_position(self.joints_dof_idx)
             joint_vel = self.robot.get_dofs_velocity(self.joints_dof_idx)
-            tau_ref = self.joint_kp * (self.target_joint_pos - joint_pos) - self.joint_kd * joint_vel
+            tau_ref = self.joint_kp * (joint_pd_target - joint_pos) - self.joint_kd * joint_vel
             torque = self._joint_motor.compute(tau_ref, joint_vel, self.joint_force_limit, strength=self.domain_rand.motor_strengths)
             self.robot.control_dofs_force(torque, self.joints_dof_idx)
 

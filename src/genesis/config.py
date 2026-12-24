@@ -27,6 +27,7 @@ MAX_BASE_HEIGHT_M = 0.29
 HIGH_BASE_HEIGHT_M = 0.24
 WHEEL_REDUCTION_RATIO = 13.72
 
+
 def get_train_cfg(exp_name: str) -> dict:
     """单策略 actor/critic 网络、PPO 更新参数和运行记录设置。"""
     model = {
@@ -398,6 +399,15 @@ def get_curriculum_cfg() -> dict:
                         "leg_action_rate": -0.5,
                         "base_balance": -15.0,
                         "base_contact": -15.0,
+                    },
+                    "domain_rand": {
+                        "strength": 0.2,
+                    },
+                    "sensor_noise": {
+                        "strength": 0.2,
+                    },
+                    "wheel_slip": {
+                        "strength": 0.2,
                     },
                 },
             },

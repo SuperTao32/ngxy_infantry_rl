@@ -35,7 +35,7 @@ def default_sensor_randomization_cfg(*, enabled=False):
             "delay": 0.0, "jitter": 0.0,
             "position_range_m": [[-0.02, 0.02] for _ in range(3)],  # 相对 pos_offset 的局部 XYZ 位移
         },
-        "joint_pos": {"enabled": True, "std": 0.1, "bias_range": [0.05, 0.05]},
+        "joint_pos": {"enabled": True, "std": 0.1, "bias_range": [-0.03, 0.03]},
         "joint_vel": {"enabled": True, "std": 1.5, "bias_range": [0.0, 0.0]},
         "wheel_vel": {"enabled": True, "std": 2.0, "bias_range": [0.0, 0.0]},
     }
