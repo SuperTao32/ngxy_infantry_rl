@@ -50,10 +50,10 @@ def get_cfg(*, standing_height_m=0.22, pose_sources=None):
             "tracking_lin_vel": -2.0,
             "tracking_ang_vel": -3.0,
             "leg_action_rate": -5.0,
-            "wheel_action_rate": -20.0,
+            "wheel_action_rate": -10.0,
             "leg_action_acc": -0.05,
             "wheel_action_acc": -0.5,
-            "oscillation": -5.0,  # 复用 reward_cfg.acceleration_gate，完全关门时每秒扣 5 分。
+            "oscillation": -10.0,  
             "leg_symmetry": -5.0,
             "wheel_airborne": -5.0,
             "airborne_wheel_vel": -0.01,
