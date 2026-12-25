@@ -191,12 +191,9 @@ def get_obs_cfg() -> dict:
         # 训练时逐环境、逐控制拍采样 actor 观测延迟，单位为物理子步，含上下界。
         "random_delay": True,
         "obs_delay_substeps": (1, 2),
-        # 与 infantry-2027 底盘的 BMI088 解算和策略坐标系对齐。
-        "imu_projected_gravity": True,
         "imu": {
             "link_name": "base_link",
             "pos_offset": [0.0, 0.0, 0.0],
-            "gravity_estimator": "mahony",
         },
         # actor 包含 6D actions、5D 命令（运动目标与两维 jump 模式）及 4D 跳跃阶段编码。
         # 配置 ToF 输入后固定保留测距通道，课程开启前输入全零。
@@ -256,8 +253,8 @@ def get_reward_cfg() -> dict:
             "wheel_scale_rad_s2": 200.0,
         },
         "reward_scales": {
-            "tracking_lin_vel": -0.5,
-            "tracking_ang_vel": -0.5,
+            "tracking_lin_vel": -1.0,
+            "tracking_ang_vel": -1.0,
             "standing_drift": 0.0,
             "gated_tracking_lin_vel": 2.0,
             "gated_tracking_ang_vel": 2.0,
@@ -341,14 +338,12 @@ def get_curriculum_cfg() -> dict:
                         "base_height_range": [STANDING_HEIGHT_M, HIGH_BASE_HEIGHT_M],
                     },
                     "tracking_gate": {
-                        "attitude_full_angle_deg": 1.0,
+                        "attitude_full_angle_deg": 2.0,
                         "attitude_zero_angle_deg": 4.0,
                         "floor": 0.05,
                     },
                     "reward_scales": {
                         "standing_drift": -2.0,
-                        "tracking_lin_vel": -2.0,
-                        "tracking_ang_vel": -3.0,
                         "leg_symmetry": -10.0,
                         "base_balance": -20.0,
                     },
@@ -368,14 +363,25 @@ def get_curriculum_cfg() -> dict:
                         "base_height_range": [STANDING_HEIGHT_M, MAX_BASE_HEIGHT_M],
                     },
                     "tracking_gate": {
-                        "height_full_error": 0.02,
+                        "height_full_error": 0.03,
                         "height_zero_error": 0.05,
                         "floor": 0.05,
                     },
                     "reward_scales": {
                         "standing_drift": -3.0,
+                        "tracking_lin_vel": -5.0,
+                        "tracking_ang_vel": -5.0,
                         "gated_tracking_lin_vel": 2.0,
                         "gated_tracking_ang_vel": 5.0,
+                    },
+                    "domain_rand": {
+                        "strength": 0.1,
+                    },
+                    "sensor_noise": {
+                        "strength": 0.1,
+                    },
+                    "wheel_slip": {
+                        "strength": 0.1,
                     },
                 },
             },
@@ -388,7 +394,7 @@ def get_curriculum_cfg() -> dict:
                         "tracking_sigma": 0.02,
                     },
                     "tracking_gate": {
-                        "height_full_error": 0.01,
+                        "height_full_error": 0.02,
                         "height_zero_error": 0.04,
                         "attitude_full_angle_deg": 1.0,
                         "attitude_zero_angle_deg": 3.0,
@@ -413,7 +419,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand1",
-                "start_iteration": 4000,
+                "start_iteration": 4500,
                 "targets": {
                     "recovery": {"probability": 0.30},
                     "domain_rand": {
@@ -429,31 +435,26 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand2",
-                "start_iteration": 5000,
-                "targets": {
-                    "domain_rand": {
-                        "strength": 0.7,
-                    },
-                    "sensor_noise": {
-                        "strength": 0.7,
-                    },
-                    "wheel_slip": {
-                        "strength": 0.7,
-                    },
-                },
-            },
-            {
-                "name": "rand3",
                 "start_iteration": 6000,
                 "targets": {
-                    "domain_rand": {
-                        "strength": 1.0,
+                    "tracking_gate": {
+                        "height_full_error": 0.01,
+                        "height_zero_error": 0.03,
+                        "attitude_full_angle_deg": 0.5,
+                        "attitude_zero_angle_deg": 2.0,
+                        "floor": 0.05,
+                    },
+                    "reward_scales": {
+                       "standing_drift": -10.0,
+                    },
+                    "domain_rand": {    
+                        "strength": 0.5,
                     },
                     "sensor_noise": {
-                        "strength": 1.0,
+                        "strength": 0.5,
                     },
                     "wheel_slip": {
-                        "strength": 1.0,
+                        "strength": 0.5,
                     },
                 },
             },

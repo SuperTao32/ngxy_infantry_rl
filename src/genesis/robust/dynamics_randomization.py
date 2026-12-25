@@ -55,8 +55,8 @@ def default_dynamics_randomization_cfg(*, enabled=False):
         },
         "gas_spring": {
             "enabled": True,
-            "preload_force_range": [0.85, 1.15],
-            "stiffness_range": [0.85, 1.15],
+            "preload_force_range": [0.9, 1.1],
+            "stiffness_range": [0.9, 1.1],
             "quadratic_stiffness_range": [1.0, 1.0],
             "damping_range": [1.0, 1.0],
         },

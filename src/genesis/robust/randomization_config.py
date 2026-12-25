@@ -34,14 +34,23 @@ def normalize_randomization_config(env_cfg, obs_cfg):
         legacy["tof"]["enabled"] = False
         legacy["imu"] = {key: deepcopy(imu.get(key, 0.0)) for key in IMU_ERROR_KEYS}
         for name in ENCODER_CHANNELS:
-            legacy[name] = {"enabled": False, "std": 0.0, "bias_range": [0.0, 0.0]}
+            legacy[name] = {"enabled": False, "std": 0.0}
         config["sensors"] = legacy
+    # 旧存档的 IMU 误差参数和编码器偏置范围只在读取时剔除。
+    if "sensors" in config:
+        sensors = config["sensors"]
+        imu_errors = sensors.get("imu", {})
+        for key in ("acc_noise", "acc_bias", "acc_random_walk", "delay", "jitter", "position_range_m"):
+            imu_errors.pop(key, None)
+        for name in ENCODER_CHANNELS:
+            sensors.get(name, {}).pop("bias_range", None)
     config["sensors"] = resolve_sensor_randomization_cfg(config.get("sensors"))
     config["wheel_slip"] = resolve_wheel_slip_cfg(config.get("wheel_slip"))
     env_cfg["randomization"] = config
     env_cfg.pop("domain_rand", None)
+    obs_cfg.pop("imu_projected_gravity", None)
     if "imu" in obs_cfg:
-        obs_cfg["imu"] = {key: deepcopy(value) for key, value in imu.items() if key not in IMU_ERROR_KEYS}
+        obs_cfg["imu"] = {key: imu[key] for key in ("link_name", "pos_offset") if key in imu}
     return config
 
 

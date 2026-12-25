@@ -52,7 +52,11 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 每个环境每个控制周期独立均匀采样，读取对应物理步的完整观测。按默认物理步长，`[1, 2]` 对应 1 或 2 ms，`[2, 2]` 固定为 2 ms。
 训练默认关闭，可将 `obs_cfg.random_delay` 设为 `True`，或使用 `--obs-delay-substeps 1 2` 同时配置范围并开启。
 `--obs-delay` 使用配置范围，`--no-obs-delay` 显式关闭。复位时用新回合的初始观测填充历史，critic 和 `src.genesis.eval` 使用当前拍观测。
-ToF 与配置了后端延迟的 IMU 保留原有采样周期，子步观测采用当时最近发布的读数。
+子步观测使用该子步的角速度和机身姿态，以及最近一次发布的 ToF 测距。
+
+### IMU 观测噪声
+
+`env_cfg.randomization.sensors.imu` 中的 `gyro_noise`、`gyro_bias` 和 `gyro_random_walk` 控制角速度误差。重力投影由机身姿态直接计算，actor 在采集每帧观测时对各轴独立叠加零均值高斯噪声。`gravity_noise` 是无量纲标准差，默认 `0.02`，也可按 XYZ 三轴配置。实际标准差乘以当前课程的 `sensor_noise.strength`。关闭传感器噪声时，actor 使用原始投影。critic、奖励和终止判断始终使用真值。
 
 ### 气弹簧
 

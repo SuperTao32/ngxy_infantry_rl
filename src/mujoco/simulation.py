@@ -22,7 +22,6 @@ from src.genesis.action_delay import PolicyActionQueue, resolve_action_delay_sub
 from src.genesis.actor_observation import actor_observation_components
 from src.genesis.motor import FirstOrderDCMotor
 from src.genesis.observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS, ObservationDelay
-from src.genesis.sensors.imu_gravity import InfantryMahonyGravity, build_imu_gravity_estimator
 from src.genesis.sensors.tof import ToFHistory, ToFSamplingClock, resolve_tof_cfg, tof_direction
 from src.genesis.tasks.jump.config import MODE_NAMES
 from src.genesis.utils.gas_spring import gas_spring_force
@@ -100,7 +99,6 @@ class MujocoSimulation:
         self._imu_mount_rotation = torch.eye(3)
         self._gyro = self.data.sensor("sim2sim_gyro")
         self._acceleration = self.data.sensor("sim2sim_acceleration")
-        self._imu_gravity = build_imu_gravity_estimator(obs_cfg, self.actions[:, :3], float(np.linalg.norm(self.model.opt.gravity)))
 
         self.tof_cfg = resolve_tof_cfg(obs_cfg.get("tof"))
         sensors = self.tof_cfg.get("sensors", ()) if self.tof_cfg["enabled"] else ()
@@ -170,26 +168,15 @@ class MujocoSimulation:
             self.leg_upper_link_length, self.leg_lower_link_length,
         )
 
-    def _observe_physics(self, *, imu_dt=None):
+    def _observe_physics(self):
         self.joint_pos = _row(self.data.qpos[self.leg_qpos])
         self.measured_joint_pos = self.joint_pos - self._motor_offsets
         joint_dofs, wheel_dofs = np.split(self.motor_dofs, [self.num_joints])
         self.measured_joint_vel = _row(self.data.qvel[joint_dofs])
         self.measured_wheel_vel = _row(self.data.qvel[wheel_dofs])
         self.measured_leg_length = self.leg_lengths(self.measured_joint_pos)
-        self._observe_imu(imu_dt)
-
-    def _observe_imu(self, dt):
-        gyro = _row(self._gyro.data)
-        self.imu_ang_vel = gyro
-        if self._imu_gravity is None:
-            self.projected_gravity = _row(-self.data.xmat[self.base].reshape(3, 3)[2])
-        else:
-            if dt is not None:
-                self._imu_gravity.update(_row(self._acceleration.data), gyro, dt)
-            if isinstance(self._imu_gravity, InfantryMahonyGravity):
-                self.imu_ang_vel = self._imu_gravity.policy_gyro(gyro)
-            self.projected_gravity = self._imu_gravity.direction
+        self.imu_ang_vel = _row(self._gyro.data)
+        self.projected_gravity = _row(-self.data.xmat[self.base].reshape(3, 3)[2])
 
     def _read_tof(self):
         rotation = self.data.xmat[self._tof_body].reshape(3, 3)
@@ -333,9 +320,7 @@ class MujocoSimulation:
                 self._tof_history.reset(self.tof_distances)
         if self._obs_delay is not None:
             self._obs_delay.reset(slice(None))
-        if self._imu_gravity is not None:
-            self._imu_gravity.reset(slice(None))
-        self._observe_physics(imu_dt=0.0)
+        self._observe_physics()
         self._update_observations()
 
     @torch.inference_mode()
@@ -346,8 +331,6 @@ class MujocoSimulation:
         queue, delay = self._action_delay, self._obs_delay
         if queue is not None:
             queue.enqueue(self.actions)
-        update_imu_at_substeps = isinstance(self._imu_gravity, InfantryMahonyGravity)
-        last_imu_substep = 0
         for substep in range(1, self.substeps + 1):
             self._apply_control(self.actions if queue is None else queue.advance())
             if after_motor_control is not None:
@@ -356,19 +339,13 @@ class MujocoSimulation:
             mujoco.mj_step(self.model, self.data)
             if not math.isclose(self.data.time, previous_time + PHYSICS_DT, abs_tol=1e-10, rel_tol=0.0):
                 raise RuntimeError("MuJoCo 动力学求解失败，物理时钟被重置")
-            capture_observation = delay is not None and substep in delay.capture_substeps
-            if capture_observation or (update_imu_at_substeps and substep < self.substeps):
+            if delay is not None and substep in delay.capture_substeps:
                 mujoco.mj_forward(self.model, self.data)
-                elapsed = (substep - last_imu_substep) * PHYSICS_DT
-                last_imu_substep = substep
-                if capture_observation:
-                    self._observe_physics(imu_dt=elapsed)
-                    delay.record_substep(substep, torch.cat(tuple(self._observation_components().values()), dim=-1))
-                else:
-                    self._imu_gravity.update(_row(self._acceleration.data), _row(self._gyro.data), elapsed)
+                self._observe_physics()
+                delay.record_substep(substep, torch.cat(tuple(self._observation_components().values()), dim=-1))
 
         mujoco.mj_forward(self.model, self.data)
-        self._observe_physics(imu_dt=(self.substeps - last_imu_substep) * PHYSICS_DT)
+        self._observe_physics()
         if self._tof_clock is not None and self._tof_clock.advance().item():
             self._read_tof()
             if self._tof_history is not None:

@@ -5,23 +5,15 @@ from copy import copy
 import torch
 
 
-def read_substep_gyro(imu):
-    return read_substep_imu(imu)[1]
-
-
-def read_static_imu(imu, specific_force):
-    """摆放姿态后求解器仍保留上一拍加速度。用静止比力和零角速度生成测量。"""
+def read_static_gyro(imu):
+    """摆放姿态后的真实角速度为零，保留当前陀螺仪误差。"""
     values = torch.zeros_like(imu._shared_metadata.bias)
-    values[:, :3] = specific_force
     _apply_measurement_errors(imu, values)
-    return values[:, :3], values[:, 3:6]
+    return values[:, 3:6]
 
 
-def read_substep_imu(imu):
-    if imu._delay_ts or imu._options.jitter:
-        # 已配置后端采样延迟的 IMU 按原有采样周期保持最近一次发布的读数。
-        sample = imu.read()
-        return sample.lin_acc, sample.ang_vel
+def read_substep_gyro(imu):
+    """读取当前子步的角速度，沿用控制步的陀螺仪漂移。"""
     sensor_type = type(imu)
     metadata = imu._shared_metadata
     raw = metadata.bias.new_empty((metadata.bias.shape[-1], metadata.bias.shape[0]))
@@ -29,7 +21,7 @@ def read_substep_imu(imu):
     values = raw.T.contiguous()
     sensor_type._apply_transform(metadata, values, None, is_measured=True)
     _apply_measurement_errors(imu, values)
-    return values[:, :3], values[:, 3:6]
+    return values[:, 3:6]
 
 
 def _apply_measurement_errors(imu, values):

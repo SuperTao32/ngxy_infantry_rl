@@ -34,8 +34,7 @@ from .actor_observation import actor_observation_components
 from .curriculum import CurriculumManager
 from .observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS, ObservationDelay
 from .sensors.base_contact import BaseContactRegions
-from .sensors.imu_gravity import InfantryMahonyGravity, build_imu_gravity_estimator
-from .sensors.substep_imu import read_substep_gyro, read_substep_imu
+from .sensors.substep_imu import read_substep_gyro
 from .robust.dynamics_randomization import DynamicsRandomizationManager, MOTOR_NAMES, SPRING_NAMES
 from .robust.randomization_config import normalize_randomization_config
 from .robust.sensor_randomization import SensorRandomizationManager
@@ -62,7 +61,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
     """一个 Genesis Scene 和 locomotion 控制循环，组合 reset 恢复与跳跃命令输入。"""
 
     _imu_mount_inverse = None
-    _imu_gravity = None
 
     # ============ 初始化与场景 ============
     def __init__(
@@ -133,7 +131,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.max_episode_length = math.ceil(env_cfg["episode_length_s"] / self.dt)
 
         self._observation_delay = self._make_observation_delay() if not evaluation and obs_cfg.get("random_delay", False) else None
-        self.imu_cfg = self.sensor_noise.imu_options(obs_cfg.get("imu", {}))
+        self.imu_cfg = obs_cfg.get("imu", {})
         self.tof_cfg = resolve_tof_cfg(obs_cfg.get("tof"))
         self.tof_observation_enabled = False
         self.tof_clock = ToFSamplingClock(self.tof_cfg, self.dt, num_envs, self.device) if self.tof_cfg["enabled"] else None
@@ -275,7 +273,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.curriculum.register_target("recovery", self._apply_recovery_curriculum)
         self.curriculum.register_target("jump", self._apply_jump_curriculum)
         self.curriculum.register_target("domain_rand", self.domain_rand.apply_curriculum)
-        self.curriculum.register_target("sensor_noise", self._apply_sensor_noise)
+        self.curriculum.register_target("sensor_noise", self.sensor_noise.apply_curriculum)
         self.curriculum.register_target("wheel_slip", self.wheel_slip.apply_curriculum)
         self.curriculum.register_target("tof", self._apply_tof_curriculum)
         self.curriculum.register_target("terrain_cross", self._apply_terrain_cross_curriculum)
@@ -321,20 +319,13 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             ),
         )
 
-        # actor 使用 IMU 角速度、轮速和 ToF 观测，仿真真值只供 critic 和诊断使用。
+        # IMU 提供角速度和诊断用加速度，重力投影直接由机身姿态计算。
         self.imu = self.scene.add_sensor(
             gs.sensors.IMU(
                 entity_idx=self.robot.idx,
                 link_idx_local=self.robot.get_link(self.imu_cfg.get("link_name", "base_link")).idx_local,
                 pos_offset=tuple(self.imu_cfg.get("pos_offset", (0.0, 0.0, 0.0))),
-                acc_noise=self.imu_cfg.get("acc_noise", 0.0),
-                acc_bias=self.imu_cfg.get("acc_bias", 0.0),
-                acc_random_walk=self.imu_cfg.get("acc_random_walk", 0.0),
-                gyro_noise=self.imu_cfg.get("gyro_noise", 0.0),
-                gyro_bias=self.imu_cfg.get("gyro_bias", 0.0),
-                gyro_random_walk=self.imu_cfg.get("gyro_random_walk", 0.0),
-                delay=self.imu_cfg.get("delay", 0.0),
-                jitter=self.imu_cfg.get("jitter", 0.0),
+                **self.sensor_noise.gyro_options(),
             )
         )
 
@@ -475,16 +466,11 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.terrain_spawn_centers = torch.empty((self.num_envs, 2), dtype=gs.tc_float, device=gs.device)
         self.terrain_tile_index = torch.empty((self.num_envs,), dtype=torch.long, device=gs.device)
 
-        # actor 的 IMU 角速度测量及 critic 使用的无噪声真值。
+        # 缓存本帧的 actor 测量，重复组装观测时复用同一份噪声。
         self.imu_ang_vel = torch.empty((self.num_envs, 3), dtype=gs.tc_float, device=gs.device)
         self.imu_lin_acc = torch.zeros_like(self.imu_ang_vel)
         self.true_imu_ang_vel = torch.empty_like(self.imu_ang_vel)
-        self._imu_gravity = build_imu_gravity_estimator(obs_cfg, self.imu_ang_vel, self.gravity_magnitude)
-        self._imu_delay_frames = self.imu._delay_ts + int(self.imu._options.jitter > 0)
-        self._imu_reset_step = (
-            torch.empty(self.num_envs, dtype=torch.long, device=self.device)
-            if self._imu_gravity is not None and self._imu_delay_frames else None
-        )
+        self.measured_projected_gravity = torch.empty_like(self.projected_gravity)
 
         # 接触状态
         self.wheel_contact = torch.zeros((self.num_envs, 2), dtype=gs.tc_float, device=gs.device)
@@ -585,7 +571,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         # 子步观测也会刷新速度，因此在推进物理前保存上一控制步的真值。
         torch.cat((self.joint_vel, self.wheel_vel), dim=-1, out=self.last_dof_vel)
         self.last_motor_torque.copy_(self.motor_torque)
-        self._last_imu_substep = 0
         self._step_control(after_motor_control)
 
         ########### 更新buffer ###########
@@ -721,18 +706,13 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
     def _record_substep_observation(self, substep):
         self._read_encoder_feedback()
-        if self._imu_gravity is None:
-            imu_ang_vel = read_substep_gyro(self.imu)
-            projected_gravity = transform_by_quat(self.global_gravity_dir, inv_quat(self.robot.get_quat()))
-        else:
-            acceleration, imu_ang_vel = read_substep_imu(self.imu)
-            self._advance_imu_gravity(acceleration, imu_ang_vel, substep)
-            projected_gravity = self._imu_gravity.direction
-            imu_ang_vel = self._actor_gyro(imu_ang_vel)
+        imu_ang_vel = read_substep_gyro(self.imu)
+        projected_gravity = transform_by_quat(self.global_gravity_dir, inv_quat(self.robot.get_quat()))
         jump_mode, jump_phase = self._get_jump_observations()
         commands = torch.concatenate((self.commands, jump_mode), dim=-1)
         components = self._actor_observation_components(
-            commands, jump_phase, imu_ang_vel=imu_ang_vel, projected_gravity=projected_gravity,
+            commands, jump_phase, imu_ang_vel=imu_ang_vel,
+            projected_gravity=self.sensor_noise.measure_projected_gravity(projected_gravity),
         )
         self._observation_delay.record_substep(substep, torch.concatenate(tuple(components.values()), dim=-1))
 
@@ -743,7 +723,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.obs_components = self._actor_observation_components(
             commands, jump_phase,
             imu_ang_vel=self.imu_ang_vel,
-            projected_gravity=self._imu_gravity.direction if self._imu_gravity is not None else self.projected_gravity,
+            projected_gravity=self.measured_projected_gravity,
         )
         self.obs_buf = torch.concatenate(tuple(self.obs_components.values()), dim=-1)
         if self._observation_delay is not None:
@@ -947,10 +927,9 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.base_lin_vel[reset_env_ids] = reset_base_lin_vel_body
         self.base_ang_vel[reset_env_ids] = reset_base_ang_vel_body
         self.projected_gravity[reset_env_ids] = reset_projected_gravity
+        self.measured_projected_gravity[reset_env_ids] = self.sensor_noise.measure_projected_gravity(reset_projected_gravity)
         gyro_bias = self.sensor_noise.reset_imu(reset_env_ids)
-        measured_gyro = reset_base_ang_vel_body if gyro_bias is None else reset_base_ang_vel_body + gyro_bias
-        self.imu_ang_vel[reset_env_ids] = self._actor_gyro(measured_gyro)
-        self._reset_imu_gravity(reset_env_ids)
+        self.imu_ang_vel[reset_env_ids] = reset_base_ang_vel_body if gyro_bias is None else reset_base_ang_vel_body + gyro_bias
         self.true_imu_ang_vel[reset_env_ids] = reset_base_ang_vel_body
         self.joint_pos[reset_env_ids] = reset_joint_pos
         self.leg_length[reset_env_ids] = reset_leg_length
@@ -1098,13 +1077,12 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.domain_rand.before_step()
         self.wheel_slip.before_step()
         capture_substeps = self._observation_delay.capture_substeps if self._observation_delay else ()
-        update_imu_at_substeps = isinstance(self._imu_gravity, InfantryMahonyGravity)
-        if control_at_substeps or capture_substeps or update_imu_at_substeps:
-            self._step_with_substep_control(control_at_substeps, capture_substeps, after_motor_control, update_imu_at_substeps)
+        if control_at_substeps or capture_substeps:
+            self._step_with_substep_control(control_at_substeps, capture_substeps, after_motor_control)
         else:
             self.scene.step()
 
-    def _step_with_substep_control(self, control_at_substeps, capture_substeps, after_motor_control, update_imu_at_substeps):
+    def _step_with_substep_control(self, control_at_substeps, capture_substeps, after_motor_control):
         solver = self.scene.rigid_solver
         advance = solver.substep
         substeps = 0
@@ -1121,8 +1099,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             substeps += 1
             if substeps in capture_substeps:
                 self._record_substep_observation(substeps)
-            elif update_imu_at_substeps and substeps < self.control_substeps:
-                self._advance_imu_gravity(*read_substep_imu(self.imu), substeps)
 
         # Genesis 1.2 调用刚体求解器推进内部子步，外层 scene.step 负责传感器和外力清理。
         solver.substep = advance_substep
@@ -1134,14 +1110,12 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             raise RuntimeError(f"Genesis ran {substeps} rigid substeps, expected {self.control_substeps}")
 
     def _apply_motor_control(self):
-        # 与 actor 共用编码器零偏。目标减零偏等价于用带零偏的位置反馈做 PD。
-        joint_pd_target = self.target_joint_pos - self.sensor_noise.biases["joint_pos"]
         if self._joint_motor is None:
-            self.robot.control_dofs_position(joint_pd_target, self.joints_dof_idx)
+            self.robot.control_dofs_position(self.target_joint_pos, self.joints_dof_idx)
         else:
             joint_pos = self.robot.get_dofs_position(self.joints_dof_idx)
             joint_vel = self.robot.get_dofs_velocity(self.joints_dof_idx)
-            tau_ref = self.joint_kp * (joint_pd_target - joint_pos) - self.joint_kd * joint_vel
+            tau_ref = self.joint_kp * (self.target_joint_pos - joint_pos) - self.joint_kd * joint_vel
             torque = self._joint_motor.compute(tau_ref, joint_vel, self.joint_force_limit, strength=self.domain_rand.motor_strengths)
             self.robot.control_dofs_force(torque, self.joints_dof_idx)
 
@@ -1198,13 +1172,10 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self._reset_observation_history(slice(None))
         self._update_observations()
 
-    def _update_encoder_measurements(self, reset_env_ids=None):
+    def _update_encoder_measurements(self, env_ids=None):
         # 在读出时采样噪声；reset 仅刷新被重置的环境。
-        if reset_env_ids is None:
-            self.sensor_noise.update(self._encoder_truth())
-        else:
-            self.sensor_noise.reset(reset_env_ids, self._encoder_truth())
-        selected = slice(None) if reset_env_ids is None else reset_env_ids
+        self.sensor_noise.update(self._encoder_truth(), env_ids)
+        selected = slice(None) if env_ids is None else env_ids
         self.domain_rand.correct_joint_feedback(self.measured_joint_pos, selected)
         measured_pos = self.measured_joint_pos[selected]
         self.measured_leg_length[selected] = compute_leg_length(
@@ -1216,34 +1187,12 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         )
 
     def _update_imu_measurements(self):
-        """读取 actor 的 IMU 角速度测量和 critic 使用的无噪声真值。"""
+        """采集当前帧的 IMU 读数和 actor 重力投影。"""
         sample = self.imu.read()
         self.imu_lin_acc.copy_(sample.lin_acc)
-        self.imu_ang_vel.copy_(self._actor_gyro(sample.ang_vel))
+        self.imu_ang_vel.copy_(sample.ang_vel)
         self.true_imu_ang_vel.copy_(self.imu.read_ground_truth().ang_vel)
-        if self._imu_gravity is not None:
-            self._advance_imu_gravity(sample.lin_acc, sample.ang_vel, self.control_substeps)
-
-    def _advance_imu_gravity(self, acceleration, angular_velocity, substep):
-        elapsed = (substep - self._last_imu_substep) * LOW_LEVEL_DT
-        self._last_imu_substep = substep
-        sample_valid = None
-        if self._imu_reset_step is not None:
-            # 后端延迟使用整控制步缓存。子步读取的是上一次发布的 IMU 帧。
-            published_step = self.global_step - int(substep < self.control_substeps)
-            sample_valid = published_step - self._imu_reset_step > self._imu_delay_frames
-        self._imu_gravity.update(acceleration, angular_velocity, elapsed, sample_valid=sample_valid)
-
-    def _actor_gyro(self, angular_velocity):
-        if isinstance(self._imu_gravity, InfantryMahonyGravity):
-            return self._imu_gravity.policy_gyro(angular_velocity)
-        return angular_velocity
-
-    def _reset_imu_gravity(self, env_ids):
-        if self._imu_gravity is not None:
-            self._imu_gravity.reset(env_ids)
-        if self._imu_reset_step is not None:
-            self._imu_reset_step[env_ids] = self.global_step
+        self.measured_projected_gravity.copy_(self.sensor_noise.measure_projected_gravity(self.projected_gravity))
 
     def set_imu_mount_offsets(self, position_m, rpy_deg):
         """设置相对标称安装位置的平移及相对机身的右手系 RPY。"""
@@ -1311,11 +1260,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.base_contact.copy_((body_contact_forces > self.base_contact_force_threshold).any(dim=1).to(dtype=gs.tc_float))
         # 任一基座/腿部 link 碰撞都会关闭存活奖励；轮子离地由 wheel_airborne 单独约束。
         self.alive_gate.copy_((self.base_contact < 0.5).to(dtype=gs.tc_float))
-
-    def _apply_sensor_noise(self, values):
-        self.sensor_noise.apply_curriculum(values)
-        # 第 0 阶段在创建 IMU 前执行，必须同步它的初始配置。
-        self.imu_cfg = self.sensor_noise.imu_options(self.obs_cfg.get("imu", {}))
 
     # ============ 诊断与可视化 ============
     def get_observation_components(self, env_idx=0):

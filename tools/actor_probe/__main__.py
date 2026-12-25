@@ -332,7 +332,7 @@ def parse_args(argv):
         )
     parser.add_argument(
         "--sensor-noise", action=argparse.BooleanOptionalAction, default=False,
-        help="启用 IMU 六轴和关节、轮子反馈噪声，默认关闭",
+        help="启用角速度、重力投影和关节、轮子反馈噪声，默认关闭",
     )
     add_action_delay_argument(parser)
     add_actuator_delay_arguments(parser)
@@ -398,10 +398,8 @@ def main(argv=None):
     apply_obs_delay_substeps_argument(parser, configs["obs_cfg"], args.obs_delay_substeps)
     args.domain_rand = args.wheel_slip = False
     apply_randomization_arguments(configs["env_cfg"], configs["obs_cfg"], args)
-    # 安装偏差和观测延迟由面板独立控制，ToF 始终使用标称测距。
-    sensors = configs["env_cfg"]["randomization"]["sensors"]
-    sensors["imu"].update(position_range_m=[[0.0, 0.0]] * 3, delay=0.0, jitter=0.0)
-    sensors["tof"]["enabled"] = False
+    # ToF 始终使用标称测距。
+    configs["env_cfg"]["randomization"]["sensors"]["tof"]["enabled"] = False
     for stage in configs["curriculum_cfg"].get("stages", []):
         stage.get("targets", {}).pop("sensor_noise", None)
     gs.init(backend=gs.cpu if args.cpu else gs.gpu, precision="32", seed=args.seed, logging_level="warning")

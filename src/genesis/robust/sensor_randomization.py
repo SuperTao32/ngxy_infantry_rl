@@ -1,4 +1,4 @@
-"""传感器随机化：配置解析、IMU/编码器测量，以及 IMU/ToF 安装误差。
+"""传感器随机化：配置解析、IMU/编码器测量，以及 ToF 安装误差。
 
 阅读顺序：默认配置 → 配置校验与解析 → IMU/编码器管理 → ToF 运行时。
 配置解析不创建测量状态；两个运行时类分别按控制步和 ToF 测距帧更新。
@@ -11,10 +11,8 @@ import math
 import torch
 
 
-IMU_ERROR_KEYS = (
-    "acc_noise", "acc_bias", "acc_random_walk",
-    "gyro_noise", "gyro_bias", "gyro_random_walk", "delay", "jitter",
-)
+GYRO_ERROR_KEYS = ("gyro_noise", "gyro_bias", "gyro_random_walk")
+IMU_ERROR_KEYS = (*GYRO_ERROR_KEYS, "gravity_noise")
 ENCODER_CHANNELS = ("joint_pos", "joint_vel", "wheel_vel")
 
 
@@ -22,22 +20,20 @@ ENCODER_CHANNELS = ("joint_pos", "joint_vel", "wheel_vel")
 
 
 def default_sensor_randomization_cfg(*, enabled=False):
-    """幅度是待实机标定的起点；位置 rad，速度 rad/s，IMU 使用 SI 单位。"""
+    """幅度是待实机标定的起点；位置 rad，角速度 rad/s，重力投影无量纲。"""
     return {
         "enabled": enabled,
         "strength": 1.0,
         "tof": default_tof_randomization_cfg(),
         "imu": {
-            "acc_noise": 0.5, "acc_bias": 0.0, "acc_random_walk": 0.005,
             # gyro_bias 可用标量、三轴固定值或按环境、按轴采样的 [min, max]（rad/s）。
-            "gyro_noise": 0.15, "gyro_bias": [-0.015, 0.015], "gyro_random_walk": 0.00001,
-            # 真机先逐毫秒解算，传输延迟由整帧 actor 观测模拟。
-            "delay": 0.0, "jitter": 0.0,
-            "position_range_m": [[-0.02, 0.02] for _ in range(3)],  # 相对 pos_offset 的局部 XYZ 位移
+            "gyro_noise": 0.1, "gyro_bias": [-0.005, 0.005], "gyro_random_walk": 0.00001,
+            # actor 重力投影的高斯白噪声标准差，可用标量或 XYZ 三轴值。
+            "gravity_noise": 0.05,
         },
-        "joint_pos": {"enabled": True, "std": 0.1, "bias_range": [-0.03, 0.03]},
-        "joint_vel": {"enabled": True, "std": 1.5, "bias_range": [0.0, 0.0]},
-        "wheel_vel": {"enabled": True, "std": 2.0, "bias_range": [0.0, 0.0]},
+        "joint_pos": {"enabled": True, "std": 0.1},
+        "joint_vel": {"enabled": True, "std": 0.5},
+        "wheel_vel": {"enabled": True, "std": 1.0},
     }
 
 def default_tof_randomization_cfg():
@@ -49,8 +45,6 @@ def default_tof_randomization_cfg():
         "position_range_m": [[-0.005, 0.005] for _ in range(3)],
         "rotation_range_deg": [[-2.0, 2.0] for _ in range(3)],
     }
-
-
 # 配置解析：合并旧配置、检查形状/单位范围，不分配运行时 Tensor。
 
 
@@ -76,15 +70,11 @@ def _validate_imu_config(cfg):
         if key == "gyro_bias" and isinstance(value, (list, tuple)) and len(value) == 2:
             _validate_range(value, "sensors.imu.gyro_bias")
             continue
-        # Genesis 允许三轴 IMU 参数；时间参数 delay/jitter 必须是标量。
         values = value if isinstance(value, (list, tuple)) else (value,)
-        if isinstance(value, (list, tuple)) and (len(values) != 3 or key in ("delay", "jitter")):
+        if isinstance(value, (list, tuple)) and len(values) != 3:
             raise ValueError(f"Invalid sensors.imu.{key} shape")
         for item in values:
             _validate_finite(item, f"sensors.imu.{key}", nonnegative=not key.endswith("bias"))
-    if cfg["jitter"] > cfg["delay"]:
-        raise ValueError("sensors.imu.jitter must not exceed delay")
-    _validate_axis_ranges(cfg["position_range_m"], "sensors.imu.position_range_m")
 
 
 def _validate_axis_ranges(ranges, name):
@@ -94,17 +84,10 @@ def _validate_axis_ranges(ranges, name):
         _validate_range(bounds, name)
 
 
-def _validate_encoder_config(cfg, name):
-    _validate_finite(cfg["std"], f"sensors.{name}.std", nonnegative=True)
-    _validate_range(cfg["bias_range"], f"sensors.{name}.bias_range")
-
-
 def _merge_sensor_config(config):
     """逐组补齐默认值；拒绝未知键，复制嵌套值以免修改调用方配置。"""
     result = default_sensor_randomization_cfg()
     result["tof"]["enabled"] = False
-    # 旧存档缺少此项时继续使用原本的 IMU 安装位置。
-    result["imu"]["position_range_m"] = [[0.0, 0.0] for _ in range(3)]
     for key, value in (config or {}).items():
         if isinstance(result[key], dict):
             if value.keys() - result[key].keys():
@@ -122,7 +105,7 @@ def resolve_sensor_randomization_cfg(config=None):
     _validate_strength(cfg["strength"], "sensors.strength")
     _validate_imu_config(cfg["imu"])
     for name in ENCODER_CHANNELS:
-        _validate_encoder_config(cfg[name], name)
+        _validate_finite(cfg[name]["std"], f"sensors.{name}.std", nonnegative=True)
     return cfg
 
 
@@ -141,13 +124,13 @@ def resolve_tof_randomization_cfg(value=None):
     return cfg
 
 
-# IMU/编码器运行时：课程控制幅度，编码器按控制步更新，IMU 参数交给后端。
+# IMU/编码器运行时：课程控制幅度，陀螺仪误差由后端模拟。
 
 
 class SensorRandomizationManager:
-    """先 bind/bind_imu，再 reset/update；组装观测时只读取 measurements。
+    """先 bind/bind_imu，再更新测量；组装观测时只读取 measurements。
 
-    编码器偏置在 reset 采样，课程变化会同步缩放已有偏置；白噪声每控制步采样。
+    编码器每次读出时独立采样高斯白噪声，标准差随课程强度缩放。
     ToF 共用此处的 config/strength，但由 ToFRandomization 独立管理采样状态。
     """
 
@@ -155,12 +138,13 @@ class SensorRandomizationManager:
         self.config = resolve_sensor_randomization_cfg(config)
         self.strength = float(self.config["strength"]) if self.config["enabled"] else 0.0
         self.measurements = {}
-        self.biases = {}
         self.imu = None
         gyro_bias = self.config["imu"]["gyro_bias"]
         self._gyro_bias_range = gyro_bias if isinstance(gyro_bias, (list, tuple)) and len(gyro_bias) == 2 else None
         self._gyro_bias_samples = None
-        self._imu_positions = None
+        self._gravity_noise = self.config["imu"]["gravity_noise"]
+        if isinstance(self._gravity_noise, (list, tuple)) and not any(self._gravity_noise):
+            self._gravity_noise = 0.0
 
     def set_enabled(self, enabled, env_ids):
         """运行时切换噪声。重新开启时从新的偏置和零漂移开始。"""
@@ -184,62 +168,44 @@ class SensorRandomizationManager:
         self.strength = float(strength) if self.config["enabled"] else 0.0
         if self.strength == previous:
             return
-        if previous > 0:
-            for bias in self.biases.values():
-                bias.mul_(self.strength / previous)
-        elif self.strength > 0:
-            # 从无噪声阶段进入有噪声阶段时，为现有回合初始化偏置。
-            self._sample_biases(slice(None))
         if self.imu is not None:
             self._update_imu_amplitudes()
 
-    # 编码器：分配缓存 → reset 采偏置 → 每控制步更新测量。
+    # 编码器：控制步、延迟子步和复位共用同一测量路径。
 
     def bind(self, true_values):
         self.measurements = {name: torch.empty_like(true_values[name]) for name in ENCODER_CHANNELS}
-        self.biases = {name: torch.zeros_like(true_values[name]) for name in ENCODER_CHANNELS}
-
-    def reset(self, env_ids, true_values):
-        """逐环境逐通道采样偏置，并生成 reset 后的首帧测量。"""
-        self._sample_biases(env_ids)
-        self.update(true_values, env_ids)
 
     def update(self, true_values, env_ids=None):
         selected = slice(None) if env_ids is None else env_ids
         for name, measured in self.measurements.items():
             truth = true_values[name][selected]
             channel = self.config[name]
-            if self.strength and channel["enabled"]:
-                value = truth + self.biases[name][selected]
-                if channel["std"]:
-                    value = value + torch.randn_like(truth) * (channel["std"] * self.strength)
-                measured[selected] = value
-            else:
-                measured[selected] = truth
+            if self.strength and channel["enabled"] and channel["std"]:
+                truth = truth + torch.randn_like(truth) * (channel["std"] * self.strength)
+            measured[selected] = truth
 
-    def _sample_biases(self, env_ids):
-        for name, bias in self.biases.items():
-            channel = self.config[name]
-            low, high = channel["bias_range"]
-            if self.strength and channel["enabled"] and low != high:
-                bias[env_ids] = torch.empty_like(bias[env_ids]).uniform_(low, high) * self.strength
-            else:
-                bias[env_ids] = low * self.strength if channel["enabled"] else 0.0
+    # IMU：重力投影直接加噪，陀螺仪参数在绑定或课程变化时同步到后端。
 
-    # IMU：生成后端参数，并在绑定或课程变化时同步幅度。
+    def measure_projected_gravity(self, projected_gravity):
+        """每次采集 actor 观测时独立加噪，保留原始投影供 critic 和奖励使用。"""
+        if not self.strength:
+            return projected_gravity
+        if isinstance(self._gravity_noise, (list, tuple)):
+            self._gravity_noise = projected_gravity.new_tensor(self._gravity_noise)
+        elif isinstance(self._gravity_noise, (int, float)) and not self._gravity_noise:
+            return projected_gravity
+        return projected_gravity + torch.randn_like(projected_gravity) * (self._gravity_noise * self.strength)
 
-    def imu_options(self, setup):
-        """仅返回给 Genesis 的参数，不再对 IMU 读数二次加噪。"""
-        result = {key: deepcopy(value) for key, value in setup.items() if key not in IMU_ERROR_KEYS}
-        for key in IMU_ERROR_KEYS:
+    def gyro_options(self):
+        result = {}
+        for key in GYRO_ERROR_KEYS:
             value = self.config["imu"][key]
             if key == "gyro_bias" and self._gyro_bias_range is not None:
                 value = 0.0  # 绑定后由每个环境的重置采样提供。
-            # 时间参数不随幅度缩放，避免破坏传感器采样周期对齐。
-            scale = float(self.config["enabled"]) if key in ("delay", "jitter") else self.strength
             result[key] = (
-                [scale * item for item in value]
-                if isinstance(value, (tuple, list)) else scale * value
+                [self.strength * item for item in value]
+                if isinstance(value, (tuple, list)) else self.strength * value
             )
         return result
 
@@ -253,48 +219,30 @@ class SensorRandomizationManager:
             setattr(metadata, name, getattr(metadata, name).clone())
         if self._gyro_bias_range is not None:
             self._gyro_bias_samples = metadata.bias.new_zeros((metadata.bias.shape[0], 3))
-        position_range = self.config["imu"]["position_range_m"]
-        if self.config["enabled"] and any(any(bounds) for bounds in position_range):
-            # Genesis 的位置 setter 会写整个批次。用后端缓冲区按环境原位更新。
-            metadata.offsets_pos = metadata.offsets_pos.clone()
-            self._imu_positions = metadata.offsets_pos[:, imu._idx]
-            self._imu_nominal_position = self._imu_positions[0].clone()
-            self._imu_position_bounds = self._imu_positions.new_tensor(position_range)
-            if hasattr(imu, "pos_offset"):
-                imu.pos_offset = self._imu_positions[0]
         self._update_imu_amplitudes()
 
     def reset_imu(self, env_ids):
-        """为重置环境采样安装位置和三轴陀螺仪偏置。"""
-        if self._imu_positions is not None:
-            position = self._imu_nominal_position
-            if self.strength:
-                low, high = self._imu_position_bounds.unbind(dim=-1)
-                draw = torch.rand((env_ids.numel(), 3), dtype=low.dtype, device=low.device)
-                position = position + self.strength * (low + draw * (high - low))
-            self._imu_positions[env_ids] = position
+        """为重置环境采样三轴陀螺仪偏置。"""
         samples = self._gyro_bias_samples
         if samples is None or not self.config["enabled"]:
             return None
         values = samples.new_empty((env_ids.numel(), 3)).uniform_(*self._gyro_bias_range)
         samples[env_ids] = values
         if self.strength:
-            self._set_imu_amplitude("bias", self.imu_options({}))
+            self._set_imu_amplitude("bias", self.gyro_options())
             return values * self.strength
         return None
 
     def _update_imu_amplitudes(self):
-        options = self.imu_options({})
+        options = self.gyro_options()
         for kind in ("noise", "bias", "random_walk"):
             self._set_imu_amplitude(kind, options)
 
     def _set_imu_amplitude(self, kind, options):
-        values = []
-        for channel in ("acc", "gyro"):
-            value = options[f"{channel}_{kind}"]
-            values.extend(value if isinstance(value, (list, tuple)) else [value] * 3)
-        # Genesis IMU 的公开 setter 使用 acc/gyro/mag 九轴顺序；本任务未配置磁力计误差。
-        values += [0.0] * 3
+        value = options[f"gyro_{kind}"]
+        # Genesis IMU 的公开 setter 使用 acc/gyro/mag 九轴顺序。
+        gyro = value if isinstance(value, (list, tuple)) else [value] * 3
+        values = [0.0] * 3 + gyro + [0.0] * 3
         samples = self._gyro_bias_samples
         if kind == "bias" and samples is not None and self.strength:
             # Genesis 1.2.3 的 setter 写入整个批次，保留未重置环境的已采样值。
