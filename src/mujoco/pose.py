@@ -32,7 +32,7 @@ class MujocoProbePose:
         self.geometry = LegPoseGeometry(upper, lower, max_length, legs)
         self.closure = LegClosure(model_path, self.coordinates, env.env_cfg["joint_names"], env.env_cfg["wheel_names"])
         self._clearance_data = mujoco.MjData(model)
-        self._floor = self.env.model.geom("sim2sim_floor").id
+        self._floor = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "sim2sim_floor")
         self._collision_geoms = np.flatnonzero((model.geom_bodyid != 0) & ((model.geom_contype != 0) | (model.geom_conaffinity != 0)))
 
     def reset(self, template=None):
@@ -47,18 +47,36 @@ class MujocoProbePose:
         else:
             pose = read_reset_pose(template)
             qpos[env.base_qpos] = [pose[name] for name in BASE_NAMES]
+            if env.scene == "rmuc2027":
+                xy = slice(env.base_qpos.start, env.base_qpos.start + 2)
+                qpos[xy] = env.model.qpos0[xy]
             for name, coord in self.coordinates.items():
                 qpos[coord] = pose[name] * env.spring_signs.get(name, 1.0)
         self.closure.solve(qpos)
         if template is not None:
-            self._clearance_data.qpos[:] = qpos
-            mujoco.mj_fwdPosition(env.model, self._clearance_data)
-            distances = (
-                mujoco.mj_geomDistance(env.model, self._clearance_data, self._floor, geom, 0.01, None)
-                for geom in self._collision_geoms
-            )
-            qpos[env.base_qpos.start + 2] += max(0.0, 0.0001 - min(distances, default=0.01))
+            self._clear_ground(qpos)
         env.place(qpos, reset_command=True)
+
+    def _clear_ground(self, qpos):
+        model, data = self.env.model, self._clearance_data
+        height = self.env.base_qpos.start + 2
+        data.qpos[:] = qpos
+        mujoco.mj_fwdPosition(model, data)
+        if self._floor >= 0:
+            distances = (mujoco.mj_geomDistance(model, data, self._floor, geom, 0.01, None) for geom in self._collision_geoms)
+            qpos[height] += max(0.0, 0.0001 - min(distances, default=0.01))
+            return
+
+        # 高度场的接触深度受分块厚度限制，逐次抬升并重新检测地面接触。
+        for _ in range(8):
+            contacts = data.contact
+            ground = model.geom_type[contacts.geom[:, 0]] == mujoco.mjtGeom.mjGEOM_HFIELD
+            depth = -contacts.dist[ground].min(initial=0.0)
+            if depth <= 0:
+                break
+            qpos[height] += depth + 0.0001
+            data.qpos[height] = qpos[height]
+            mujoco.mj_fwdPosition(model, data)
 
     def read(self):
         env = self.env

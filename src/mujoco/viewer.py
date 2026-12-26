@@ -18,6 +18,8 @@ class MujocoViewer:
         self.camera = mujoco.MjvCamera()
         mujoco.mjv_defaultFreeCamera(self.env.model, self.camera)
         self.camera.azimuth, self.camera.elevation, self.camera.distance = 135.0, -22.0, 1.65
+        if self.env.scene == "rmuc2027":
+            self.camera.azimuth, self.camera.elevation = 25.0, -28.0
         self.camera.lookat[:] = self.env.data.xpos[self.env.base]
         self.camera.lookat[2] += 0.14
         self.last_base_xy = self.env.data.xpos[self.env.base, :2].copy()

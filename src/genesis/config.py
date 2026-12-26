@@ -26,6 +26,7 @@ STANDING_HEIGHT_M = 0.08
 MAX_BASE_HEIGHT_M = 0.29
 HIGH_BASE_HEIGHT_M = 0.24
 WHEEL_REDUCTION_RATIO = 13.72
+USE_TOF = False  # 建场时预留观测通道，越障阶段开始输入测距。
 
 
 def get_train_cfg(exp_name: str) -> dict:
@@ -150,13 +151,13 @@ def get_env_cfg() -> dict:
             "curriculum": {"enabled": True, "min_completed": 100, "promote_threshold": 0.95, "demote_threshold": 0.1},
             "tiles": [
                 {"preset": "plane", "difficulty": 0, "weight": 1.0},
-                # {"preset": "slope_up", "difficulty": 0, "weight": 0.0},
-                # {"preset": "slope_down", "difficulty": 0, "weight": 0.0},
-                # {"preset": "square_wave", "difficulty": 0, "weight": 0.0},
-                # {"preset": "stairs", "difficulty": 0, "weight": 0.0},
-                # {"preset": "stairs_up", "difficulty": 0, "weight": 0.0},
-                # {"preset": "platform_ridge_down", "difficulty": 0, "weight": 0.0},
-                # {"preset": "platform_ridge_up", "difficulty": 0, "weight": 0.0},
+                {"preset": "slope_up", "difficulty": 0, "weight": 0.0},
+                {"preset": "slope_down", "difficulty": 0, "weight": 0.0},
+                {"preset": "square_wave", "difficulty": 0, "weight": 0.0},
+                {"preset": "stairs", "difficulty": 0, "weight": 0.0},
+                {"preset": "stairs_up", "difficulty": 0, "weight": 0.0},
+                {"preset": "platform_ridge_down", "difficulty": 0, "weight": 0.0},
+                {"preset": "platform_ridge_up", "difficulty": 0, "weight": 0.0},
             ],
         },
         "randomization": default_randomization_cfg(dynamics_enabled=True, sensors_enabled=True),
@@ -198,8 +199,8 @@ def get_obs_cfg() -> dict:
         # actor 包含 6D actions、5D 命令（运动目标与两维 jump 模式）及 4D 跳跃阶段编码。
         # 配置 ToF 输入后固定保留测距通道，课程开启前输入全零。
         "tof": default_tof_cfg(
-            enabled=False,
-            include_in_observation=False,
+            enabled=USE_TOF,
+            include_in_observation=USE_TOF,
             mount_z_offset_m=0.15,  # 新模型底板相对基座原点高约 0.15 m。
             history_frames=1,
             update_hz=50.0,  # ToF 更新频率；历史仅在新测距帧到来时推进。
@@ -455,6 +456,31 @@ def get_curriculum_cfg() -> dict:
                     },
                     "wheel_slip": {
                         "strength": 0.5,
+                    },
+                },
+            },
+            {
+                "name": "terrain_cross",
+                "start_iteration": 10000,
+                "targets": {
+                    "tof": {"enabled": USE_TOF},
+                    "recovery": {"probability": 0.20},
+                    "terrain_cross": {
+                        "command_ranges": {
+                            "standing_probability": 0.0,
+                            "lin_vel_range": [0.5, 2.5],
+                            "ang_vel_range": [0.0, 0.0],
+                            "base_height_range": [STANDING_HEIGHT_M, STANDING_HEIGHT_M + 0.06],
+                        },
+                    },
+                    "terrain_weights": {
+                        "plane": 0.6,
+                        "stairs": 0.05,
+                        "stairs_up": 0.1,
+                        "slope_down": 0.05,
+                        "slope_up": 0.1,
+                        "square_wave": 0.0,
+                        "platform_ridge_down": 0.1,
                     },
                 },
             },

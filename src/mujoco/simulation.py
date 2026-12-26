@@ -28,6 +28,8 @@ from src.genesis.utils.gas_spring import gas_spring_force
 from src.genesis.utils.kinematics import compute_leg_length, constrain_leg_targets
 from src.genesis.utils.tensor_utils import as_gain_tensor
 
+from .rmuc2027 import B_RED_CLEARANCE, B_RED_SPAWN_XY, COLLISION_GROUP, load_field
+
 
 PHYSICS_DT = 0.001
 
@@ -39,7 +41,10 @@ def _row(values):
 class MujocoSimulation:
     num_envs = 1
 
-    def __init__(self, model_path, env_cfg, obs_cfg, command_cfg, *, tof_observation_enabled=False):
+    def __init__(
+        self, model_path, env_cfg, obs_cfg, command_cfg, *, tof_observation_enabled=False, scene="flat", tunnel_height=B_RED_CLEARANCE,
+    ):
+        self.scene = scene
         self.env_cfg, self.obs_cfg = env_cfg, obs_cfg
         self.dt = float(env_cfg.get("control_dt", 0.01))
         if not math.isfinite(self.dt) or self.dt < PHYSICS_DT:
@@ -48,7 +53,8 @@ class MujocoSimulation:
         if not math.isclose(self.dt, self.substeps * PHYSICS_DT, abs_tol=1e-12, rel_tol=0.0):
             raise ValueError("control_dt 必须是 1 ms 的正整数倍")
 
-        self.model = self._load_model(model_path)
+        self.standing_height = float(env_cfg.get("standing_height_m", 0.08))
+        self.model = self._load_model(model_path, tunnel_height)
         self.data = mujoco.MjData(self.model)
         self.base = self.model.body(env_cfg.get("base_link_name", "base_link")).id
         base_joint = self.model.body_jntadr[self.base]
@@ -87,7 +93,6 @@ class MujocoSimulation:
         self.wheel_force_limit = as_gain_tensor(env_cfg.get("wheel_force_limit", 5.0), self.num_wheels, device="cpu")
         self._configure_springs()
 
-        self.standing_height = float(env_cfg.get("standing_height_m", 0.08))
         low, high = command_cfg["base_height_range"]
         self.default_command_height = min(max(self.standing_height, low), high)
         self.commands = _row([0.0, 0.0, self.default_command_height])
@@ -109,7 +114,9 @@ class MujocoSimulation:
         if self._tof_clock is not None:
             self._tof_body = self.model.body(self.tof_cfg.get("link_name", "base_link")).id
             self._tof_rays = [(np.asarray(sensor["pos_offset"]), np.asarray(tof_direction(sensor))) for sensor in sensors]
-            self._floor_group = np.array([1, 0, 0, 0, 0, 0], dtype=np.uint8)
+            self._field_groups = np.array([1, 0, 0, 0, 0, 0], dtype=np.uint8)
+            if self.scene == "rmuc2027":
+                self._field_groups[COLLISION_GROUP] = 1
 
         self._obs_delay = None
         self._configure_action_delay(env_cfg)
@@ -117,18 +124,29 @@ class MujocoSimulation:
         self.place(self.model.qpos0)
         self.set_observation_delay_enabled(obs_cfg.get("random_delay", False))
 
-    def _load_model(self, model_path):
+    def _load_model(self, model_path, tunnel_height):
         spec = mujoco.MjSpec.from_file(str(model_path))
         spec.option.timestep = PHYSICS_DT
         spec.option.gravity[:] = (0.0, 0.0, -float(self.env_cfg.get("gravity_magnitude", 9.81)))
-        # 仅平面放在 geom group 0，ToF 射线可以跳过所有机器人碰撞体。
+        # 为 ToF 射线预留场地碰撞组，跳过机器人和外观网格。
         for geom in spec.geoms:
-            if geom.group == 0:
+            if geom.group == 0 or (self.scene == "rmuc2027" and geom.group == COLLISION_GROUP):
                 geom.group = 1
-        spec.worldbody.add_geom(
-            name="sim2sim_floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=(0.0, 0.0, 0.05),
-            rgba=(0.32, 0.34, 0.36, 1.0), friction=(1.0, 0.01, 0.01),
-        )
+        if self.scene == "flat":
+            spec.worldbody.add_geom(
+                name="sim2sim_floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=(0.0, 0.0, 0.05),
+                rgba=(0.32, 0.34, 0.36, 1.0), friction=(1.0, 0.01, 0.01),
+            )
+        elif self.scene == "rmuc2027":
+            field = load_field(tunnel_height)
+            spec.attach(field, frame=spec.worldbody.add_frame(), prefix="")
+            base = spec.body(self.env_cfg.get("base_link_name", "base_link"))
+            base.pos[:] = (*B_RED_SPAWN_XY, self.standing_height)
+            # 保持近距离跟车视角的裁剪范围和接触标记尺寸。
+            spec.stat.extent = 1.3
+            spec.stat.meansize = 0.05
+        else:
+            raise ValueError(f"未知场景 {self.scene}")
         spec.worldbody.add_light(pos=(1.0, -1.0, 4.0), dir=(0.0, 0.0, -1.0))
         imu_cfg = self.obs_cfg.get("imu", {})
         imu_body = spec.body(imu_cfg.get("link_name", self.env_cfg.get("base_link_name", "base_link")))
@@ -184,7 +202,7 @@ class MujocoSimulation:
         low, high = self.tof_cfg["min_range_m"], self.tof_cfg["max_range_m"]
         for i, (position, direction) in enumerate(self._tof_rays):
             distance = mujoco.mj_ray(
-                self.model, self.data, origin + rotation @ position, rotation @ direction, self._floor_group, True, -1, None,
+                self.model, self.data, origin + rotation @ position, rotation @ direction, self._field_groups, True, -1, None,
             )
             self.tof_distances[0, i] = min(max(distance, low), high) if distance >= 0.0 else high
 

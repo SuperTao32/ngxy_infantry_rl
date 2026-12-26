@@ -20,6 +20,7 @@ from tools.actor_probe.inference import ActorProbe
 from tools.actor_probe.pose_geometry import RPY_FIELDS
 
 from .pose import MujocoProbePose
+from .rmuc2027 import B_RED_CLEARANCE
 from .simulation import MujocoSimulation
 
 
@@ -28,7 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 def _parser(templates):
     parser = argparse.ArgumentParser(
-        prog="python -m src.mujoco", description="在 MuJoCo 平地上运行 Genesis 底盘策略，查看实际输入、输出和执行器目标",
+        prog="python -m src.mujoco", description="在 MuJoCo 中运行 Genesis 底盘策略，查看实际输入、输出和执行器目标",
     )
     parser.add_argument("-e", "--exp-name", default="wheel_leg_infantry")
     parser.add_argument("--log-root", default="logs")
@@ -36,6 +37,8 @@ def _parser(templates):
     checkpoints = parser.add_mutually_exclusive_group()
     checkpoints.add_argument("--checkpoint", "--ckpt", type=int, help="checkpoint 轮数，默认使用最新一份")
     checkpoints.add_argument("--checkpoint-path", type=Path, help="指定 .pt 文件，同目录需要 cfgs.pkl")
+    parser.add_argument("--scene", choices=("flat", "rmuc2027"), default="flat", help="平地或 RMUC2027 场地，默认平地")
+    parser.add_argument("--tunnel-height", type=float, help="RMUC2027 红方 B 洞净高（m），默认 0.25")
     parser.add_argument("--no-vis", action="store_true", help="无窗口运行")
     parser.add_argument("--steps", type=int, help="执行的策略周期数。无窗口模式默认只做一次静态推理")
     parser.add_argument("--seed", type=int, default=42)
@@ -111,6 +114,8 @@ def main(argv=None):
     templates = {path.stem: path for path in sorted(NGXY_POSE_DIR.glob("*.json")) if path.is_file()}
     parser = _parser(templates)
     args = parser.parse_args(argv)
+    if args.tunnel_height is not None and args.scene != "rmuc2027":
+        parser.error("--tunnel-height 需要 --scene rmuc2027")
     if args.steps is not None and args.steps < 0:
         parser.error("--steps 必须大于等于 0")
     try:
@@ -141,7 +146,11 @@ def main(argv=None):
         torch.manual_seed(args.seed)
         torch.set_num_threads(1)
         saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
-        env = MujocoSimulation(model_path, env_cfg, obs_cfg, configs["command_cfg"], tof_observation_enabled=_tof_observation_enabled(configs, saved))
+        env = MujocoSimulation(
+            model_path, env_cfg, obs_cfg, configs["command_cfg"], scene=args.scene,
+            tunnel_height=args.tunnel_height if args.tunnel_height is not None else B_RED_CLEARANCE,
+            tof_observation_enabled=_tof_observation_enabled(configs, saved),
+        )
         policy = _load_policy(saved, env, configs["train_cfg"])
         del saved
         pose = MujocoProbePose(env, model_path)
@@ -170,7 +179,7 @@ def main(argv=None):
                 args.output.parent.mkdir(parents=True, exist_ok=True)
                 stream = stack.enter_context(args.output.open("w", encoding="utf-8", newline=""))
 
-            print(f"[sim2sim] {checkpoint}  /  {model_path}", flush=True)
+            print(f"[sim2sim] {checkpoint}  /  {model_path}  /  {args.scene}", flush=True)
             session.sample(advance=False)
             if args.no_vis:
                 for _ in range(args.steps or 0):
