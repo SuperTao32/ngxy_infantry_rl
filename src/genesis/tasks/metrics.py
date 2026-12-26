@@ -30,6 +30,9 @@ class TaskMetrics:
     def collect(self, prefix):
         values = {name: value.clone() for name, value in self.counts.items()}
         self.clear()
+        return self._format_counts(prefix, values)
+
+    def _format_counts(self, prefix, values):
         result = {}
         for index, group in enumerate(self.groups):
             label = f"{prefix}/{group}" if group else prefix

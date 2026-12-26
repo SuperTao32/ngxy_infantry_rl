@@ -13,6 +13,13 @@ from assets.robot.gas_spring import (
     GAS_SPRING_QUADRATIC_STIFFNESS,
     GAS_SPRING_STIFFNESS,
 )
+from assets.robot.ngxy_infantry_v1.limits import (
+    MAX_BASE_HEIGHT_M,
+    MAX_MOTOR_SEPARATION_RAD,
+    MIN_BASE_HEIGHT_M,
+    RESET_HEIGHT_M,
+    STANDING_HEIGHT_M,
+)
 
 from .robust.randomization_config import default_randomization_cfg
 from .sensors.tof import default_tof_cfg
@@ -22,8 +29,7 @@ from .tasks.jump.config import get_cfg as get_jump_cfg
 from .tasks.terrain_cross.config import get_cfg as get_terrain_cross_cfg
 
 FRAMEWORK = "ngxy_infantry_v1"
-STANDING_HEIGHT_M = 0.08
-MAX_BASE_HEIGHT_M = 0.29
+DEFAULT_MAX_ITERATIONS = 15000
 HIGH_BASE_HEIGHT_M = 0.24
 WHEEL_REDUCTION_RATIO = 13.72
 USE_TOF = False  # 建场时预留观测通道，越障阶段开始输入测距。
@@ -70,7 +76,7 @@ def get_train_cfg(exp_name: str) -> dict:
         },
         # 每轮每个环境采集的控制步数。
         "num_steps_per_env": 24,
-        "max_iterations": 10000,
+        "max_iterations": DEFAULT_MAX_ITERATIONS,
         "seed": 42,
         "clip_actions": None,
         "stage_terrain_build": True,  # 只构建当前正权重地形，类型变化时在 PPO 轮间重建场景。
@@ -118,7 +124,7 @@ def get_env_cfg() -> dict:
         # 虚拟腿仅作为观测和诊断；站立目标使用平地上的实际 base z。
         "leg_upper_link_length": 0.21,
         "leg_lower_link_length": 0.2542,
-        "upper_links_min_angle": 0.5 * math.pi,
+        "upper_links_min_angle": math.pi - MAX_MOTOR_SEPARATION_RAD,
         # 气弹簧：用 0.054 m 减去沿伸长方向的位移得到压缩行程，由行程计算力。
         "gas_spring_preload_force": GAS_SPRING_PRELOAD_FORCE,
         "gas_spring_stiffness": GAS_SPRING_STIFFNESS,
@@ -156,6 +162,8 @@ def get_env_cfg() -> dict:
                 {"preset": "square_wave", "difficulty": 0, "weight": 0.0},
                 {"preset": "stairs", "difficulty": 0, "weight": 0.0},
                 {"preset": "stairs_up", "difficulty": 0, "weight": 0.0},
+                {"preset": "jump_step_20", "difficulty": 0, "weight": 0.0},
+                {"preset": "jump_step_40", "difficulty": 0, "weight": 0.0},
                 {"preset": "platform_ridge_down", "difficulty": 0, "weight": 0.0},
                 {"preset": "platform_ridge_up", "difficulty": 0, "weight": 0.0},
             ],
@@ -173,15 +181,16 @@ def get_env_cfg() -> dict:
         "tilt_termination_duration_s": 3.20,
         "base_contact_termination_duration_s": 3.20,
         # 默认重置范围；可由课程调整。恢复姿态沿用出生点，按参考高度叠加快照高度差。
-        # 默认关节姿态双轮触地时基座约 0.078 m，复位只留少量落地行程。
+        # 普通复位沿用电机零位，其余关节默认归零。日常站立指令独立配置。
         "standing_height_m": STANDING_HEIGHT_M,
-        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, STANDING_HEIGHT_M]],
+        "reset_height_m": RESET_HEIGHT_M,
+        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [RESET_HEIGHT_M, RESET_HEIGHT_M]],
         "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
         "base_init_lin_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
         "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
         "control_dt": 0.01,  # 策略周期，默认每 10 个 1 ms 底层拍发布一次动作。
-        "recovery": get_recovery_cfg(standing_height_m=STANDING_HEIGHT_M, pose_sources=NGXY_RESET_POSE_FILES),
-        "jump": get_jump_cfg(standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT_M),
+        "recovery": get_recovery_cfg(standing_height_m=STANDING_HEIGHT_M, reset_height_m=RESET_HEIGHT_M, pose_sources=NGXY_RESET_POSE_FILES),
+        "jump": get_jump_cfg(),
         "terrain_cross": get_terrain_cross_cfg(standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT_M),
     }
 
@@ -219,7 +228,7 @@ def get_command_cfg() -> dict:
         "num_commands": 3,
         "lin_vel_range": [3.0, 3.0],
         "ang_vel_range": [-6.0, 6.0],
-        "base_height_range": [STANDING_HEIGHT_M, MAX_BASE_HEIGHT_M],
+        "base_height_range": [MIN_BASE_HEIGHT_M, MAX_BASE_HEIGHT_M],
         "standing_probability": 0.1,
         "high_speed_ang_vel": {
             "lin_vel_threshold": 1.5,
@@ -297,7 +306,7 @@ def get_curriculum_cfg() -> dict:
                     "tof": {"enabled": False},
                     "terrain_weights": {"plane": 1.0},  # 未列出的地形权重为 0，先学平地。
                     "reset_ranges": {
-                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, STANDING_HEIGHT_M]],
+                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [RESET_HEIGHT_M, RESET_HEIGHT_M]],
                         "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_lin_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
@@ -306,7 +315,7 @@ def get_curriculum_cfg() -> dict:
                         "standing_probability": 1.0,
                         "lin_vel_range": [0.0, 0.0],
                         "ang_vel_range": [0.0, 0.0],
-                        "base_height_range": [STANDING_HEIGHT_M, STANDING_HEIGHT_M],
+                        "base_height_range": [MIN_BASE_HEIGHT_M, MIN_BASE_HEIGHT_M],
                     },
                     "domain_rand": {
                         "strength": 0.0,
@@ -327,7 +336,7 @@ def get_curriculum_cfg() -> dict:
                         "tracking_sigma": 0.1,
                     },
                     "reset_ranges": {
-                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, STANDING_HEIGHT_M]],
+                        "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [RESET_HEIGHT_M, RESET_HEIGHT_M]],
                         "base_init_rpy_offset_range_deg": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_lin_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
                         "base_init_ang_vel_range": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
@@ -336,7 +345,7 @@ def get_curriculum_cfg() -> dict:
                         "standing_probability": 0.1,
                         "lin_vel_range": [-1.2, 1.2],
                         "ang_vel_range": [-2.0, 2.0],
-                        "base_height_range": [STANDING_HEIGHT_M, HIGH_BASE_HEIGHT_M],
+                        "base_height_range": [MIN_BASE_HEIGHT_M, HIGH_BASE_HEIGHT_M],
                     },
                     "tracking_gate": {
                         "attitude_full_angle_deg": 2.0,
@@ -361,7 +370,7 @@ def get_curriculum_cfg() -> dict:
                         "standing_probability": 0.25,
                         "lin_vel_range": [-3.2, 3.2],
                         "ang_vel_range": [-5.0, 5.0],
-                        "base_height_range": [STANDING_HEIGHT_M, MAX_BASE_HEIGHT_M],
+                        "base_height_range": [MIN_BASE_HEIGHT_M, MAX_BASE_HEIGHT_M],
                     },
                     "tracking_gate": {
                         "height_full_error": 0.03,
@@ -423,6 +432,16 @@ def get_curriculum_cfg() -> dict:
                 "start_iteration": 4500,
                 "targets": {
                     "recovery": {"probability": 0.30},
+                    "tracking_gate": {
+                        "height_full_error": 0.01,
+                        "height_zero_error": 0.03,
+                        "attitude_full_angle_deg": 0.5,
+                        "attitude_zero_angle_deg": 2.0,
+                        "floor": 0.05,
+                    },
+                    "reward_scales": {
+                        "standing_drift": -10.0,
+                    },
                     "domain_rand": {
                         "strength": 0.4,
                     },
@@ -435,20 +454,19 @@ def get_curriculum_cfg() -> dict:
                 },
             },
             {
-                "name": "rand2",
+                "name": "terrain_cross",
                 "start_iteration": 6000,
                 "targets": {
-                    "tracking_gate": {
-                        "height_full_error": 0.01,
-                        "height_zero_error": 0.03,
-                        "attitude_full_angle_deg": 0.5,
-                        "attitude_zero_angle_deg": 2.0,
-                        "floor": 0.05,
+                    "tof": {"enabled": USE_TOF},
+                    "terrain_weights": {
+                        "plane": 0.6,
+                        "stairs": 0.05,
+                        "stairs_up": 0.1,
+                        "slope_down": 0.05,
+                        "slope_up": 0.1,
+                        "platform_ridge_down": 0.1,
                     },
-                    "reward_scales": {
-                       "standing_drift": -10.0,
-                    },
-                    "domain_rand": {    
+                    "domain_rand": {
                         "strength": 0.5,
                     },
                     "sensor_noise": {
@@ -460,27 +478,30 @@ def get_curriculum_cfg() -> dict:
                 },
             },
             {
-                "name": "terrain_cross",
+                "name": "jump",
+                "start_iteration": 8000,
+                "targets": {
+                    "jump": {"probability": 0.25},
+                },
+            },
+            {
+                "name": "jump_steps",
                 "start_iteration": 10000,
                 "targets": {
-                    "tof": {"enabled": USE_TOF},
+                    # 继承普通越障权重与平地跳跃概率，单独分配两种跳台。
+                    "terrain_weights": {"plane": 0.4, "jump_step_20": 0.1, "jump_step_40": 0.1},
                     "terrain_weights": {
-                        "plane": 0.6,
+                        "plane": 0.55,
                         "stairs": 0.05,
                         "stairs_up": 0.1,
                         "slope_down": 0.05,
-                        "slope_up": 0.1,
+                        "slope_up": 0.05,
                         "platform_ridge_down": 0.1,
+                        "jump_step_20": 0.05,
+                        "jump_step_40": 0.05,
                     },
                 },
             },
-            # {
-            #     "name": "jump",
-            #     "start_iteration": 4000,
-            #     "targets": {
-            #         "jump": {"probability": 0.25},
-            #     },
-            # },
             # {
             #     "name": "terrain_cross",
             #     "start_iteration": 8000,

@@ -58,6 +58,22 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 
 `env_cfg.randomization.sensors.imu` 中的 `gyro_noise`、`gyro_bias` 和 `gyro_random_walk` 控制角速度误差。重力投影由机身姿态直接计算，actor 在采集每帧观测时对各轴独立叠加零均值高斯噪声。`gravity_noise` 是无量纲标准差，默认 `0.02`，也可按 XYZ 三轴配置。实际标准差乘以当前课程的 `sensor_noise.strength`。关闭传感器噪声时，actor 使用原始投影。critic、奖励和终止判断始终使用真值。
 
+### v1 的 rear1 限位与站立高度
+
+整车和单腿模型使用左右 `rear1_link_new.STL`。模型用 `rear2_joint` 的范围
+`[-0.092, 0.944] rad` 表示限位块的作用。收腿时限位块先碰到 `front3`，伸腿时先碰到 `rear2`。
+按闭链几何计算，髋轴至轮轴在腿平面内的距离约为 130–330 mm。训练观测中的
+`leg_length` 由电机角近似计算，最小值约为 143 mm。
+
+车身水平、前后电机均角为零时，伸腿到限位的轮底到 base 距离约为 258 mm。
+[控制范围](../../assets/robot/ngxy_infantry_v1/limits.py) 将站立高度指令设为 80–250 mm，
+给伸腿预留约 8 mm。普通复位时，平地和特殊地形都将基座放在当地地面上方 80 mm，
+电机、从动关节、轮轴和弹簧滑块回到模型零位。轮底初始离地约 1.8 mm，气弹簧仍有 54 mm 预压缩。
+日常站立和恢复起身目标为 100 mm。初始站立课程固定 80 mm，后续平地课程的静止样本仍跟踪采样高度。
+JUMP_20 用 100 mm 助跑，JUMP_40 用 80 mm 助跑。两档都直接伸腿，腾空后收腿到 80 mm。
+以上数值来自刚体几何估算，未计入载荷和装配误差。
+从旧模型续训时使用默认的 `--resume-config current`，以载入新高度范围和起身姿态。
+
 ### 气弹簧
 
 `q` 为 `left_spring2_joint` / `right_spring2_joint` 的滑动位移（m）。
@@ -123,9 +139,18 @@ Genesis 训练、评估、悬挂调试与 `tools/sysid/` 的左右腿辨识共�
 
 | `env_cfg.terrain_cross` 参数 | 默认值 | 含义 |
 | --- | --- | --- |
-| `align_tolerance_deg` | 5.0 | 相对 +x 的最大偏航误差（度） |
-| `align_height_tolerance_m` | 0.02 | 最大高度误差（米） |
-| `align_hold_s` | 0.2 | 两项同时达标的连续时间（秒），任一超限重新计时 |
+| `align_tolerance_deg` | 8.0 | 相对 +x 的最大偏航误差（度） |
+| `align_height_tolerance_m` | 0.03 | 最大高度误差（米） |
+| `align_hold_s` | 0.1 | 两项同时达标的连续时间（秒），任一超限重新计时 |
+| `align_timeout_s` | 2.0 | 对齐总时限（秒），不含起身时间，不随连续达标计时清零 |
+| `align_reward_scales.align_success` | 2.0 | 连续达标当拍奖励一次 |
+| `align_reward_scales.align_time` | -1.0 | 每秒对齐耗时扣分，按控制周期积分 |
+| `align_reward_scales.align_timeout` | -5.0 | 超过对齐时限仍未达标时扣一次并结束回合 |
+
+对齐专项奖励叠加在 locomotion 上，零速度命令下也生效。恰好在截止拍完成对齐算成功。
+默认 0.1 秒完成的专项净奖励为 +1.9，2 秒超时为 -7。对齐超时按任务失败处理，
+不触发物理死亡惩罚或 PPO 时间截断自举。若同拍已有物理终止、越界或回合时间截断，优先按原原因结算。
+使用旧存档配置续训时，缺失的对齐时限和专项奖励保持关闭。使用 `--resume-config current` 启用当前配置。
 
 ToF 启用时，只有停车回合按前向射线安装位置、出生高度与 yaw 自动计算出生距离：
 光心在边缘前、假想平地落点在边缘后，两侧保留 `reset.standing_tof_margin_m`（默认 2 cm）。
@@ -136,20 +161,22 @@ ToF 启用时，只有停车回合按前向射线安装位置、出生高度与 
 停车回合只使用基础奖励，不计入越障尝试、失败或难度课程；回合日志记录 `terrain_cross/<地形>/parking`。
 课程可通过 `targets.terrain_cross.terrains.<地形名>.reset/commands` 覆盖这些范围，
 均在下次 reset 生效。各地形共享现有 locomotion 基础奖励。
-起步调整期间沿用 locomotion 的奖励和门控，保留高度跟踪。越障行进时使用各地形的 `tracking_gate`，通关后保留至物理 reset。
+起步调整期间沿用 locomotion 的奖励和门控，保留高度跟踪。越障行进至通关当拍使用地形奖励覆盖和 `tracking_gate`。
+从通关的下一控制拍起，行进和静止命令都恢复当前课程的 locomotion 权重与门控，直到该环境 reset。
+原有命令保持不变，下台阶尚未结束的落地稳定性窗口仍按原规则结算。
 课程可通过 `targets.terrain_cross.terrains.<地形名>.tracking_gate` 局部覆盖，下一控制步生效。
 双轮都越过几何终点加 `finish_distance_m`（默认 0.3 m），在所属地块内连续双轮支撑
 `success_hold_s`（默认 0.2 s），机身无接触且倾角不超过 `max_tilt_deg`（默认 30°）即完成。
 梯形波的几何终点为经过一次下坡、低平台、上坡后的下一个高平台起点。
 成功后继续当前物理回合；未完成就终止或 timeout 则计失败。每次越障只结算一次结果。
 
-各地形奖励叠加在当前 locomotion/jump 的奖励上，默认权重为：
+各地形奖励叠加在当前 locomotion/jump 的奖励上。以下为下台阶的部分默认权重。
 
 ```python
 configs["env_cfg"]["terrain_cross"]["terrains"]["stairs"]["reward_scales"] = {
-    "progress": 5.0,   # 只奖励新增最远进度，整段累计最多 5；往返不能重复刷分。
-    "success": 50.0,   # 完成时结算一次。
-    "failure": -10.0,  # 未完成就结束时结算一次。
+    "progress": 2.0,   # 只奖励新增最远进度，整段累计最多 2，往返不能重复刷分。
+    "success": 5.0,    # 完成时结算一次。
+    "failure": -10.0,  # 已起步但未完成就结束时结算一次。
     "task_lateral": -1.0,  # 相对出生航向参考线的横向距离平方。
     "task_heading": -0.5,  # 航向误差 1 - cos(yaw_error)。
 }
@@ -161,9 +188,33 @@ configs["env_cfg"]["terrain_cross"]["terrains"]["stairs"]["reward_scales"] = {
 可在 `TerrainCrossRewards` 中新增特殊奖励函数，
 或在某类地形的 `reward_scales` 中显式配置 env 的共享奖励项。
 课程可通过 `targets.terrain_cross.terrains.<地形名>.reward_scales` 覆盖对应权重。
-每轮 PPO 输出 `terrain_cross/<地形名>/attempts`、`completed`、`success_rate`、`failure_rate` 等，
-同类地形的各难度合并统计，不按 level 单独输出。回合日志另记录该地形的奖励累计、
-最大进度和耗时；成功率只统计已结束的尝试。
+
+### TensorBoard 越障成功率
+
+在 Scalars 中搜索 `terrain_success/all` 看总体表现，换成 `terrain_success/stairs_up` 等可看单个地形。
+默认分阶段训练还可在 Custom Scalars 的「地形跨越」里对比同一张图上的三条曲线。建议将 TensorBoard 平滑设为 0。
+
+| 曲线 | 计算方式 | 用途 |
+| --- | --- | --- |
+| `overall_pct` | 100 × 成功数 / 已结算数 | 从对齐到通关的总体成功率 |
+| `start_pct` | 100 × 已起步数 / 已结算数 | 判断是否卡在起步前 |
+| `after_start_pct` | 100 × 成功数 / 已起步数 | 判断起步后能否完成跨越 |
+
+三条曲线使用最近 100 轮 PPO 已结算的同一批尝试。已起步数等于 `completed - alignment_failures`。
+先跨训练进程、轮次合计样本数，再算百分比。总体曲线还会合并各地形的样本。
+例如 100 次已结算，60 次已起步，54 次通关，对应的三项为 54%、60%、90%。
+分母为零时跳过该点。训练开始、续训或场景重建后，未满 100 轮使用已有轮次。统计窗口不参与难度升降级。
+
+原始单轮计数及比例仍在 `terrain_cross/<地形名>/`，按地形合并各难度和训练进程的结果，比例范围为 0 到 1。
+`attempts` 从进入起步对齐的第一拍计数，跳过对齐时从实际起步计数。停车和起身期间不计入尝试。
+对齐开始后，起步前因超时、越界或物理终止而结束的回合计入 `alignment_failures`，
+同时作为一次失败计入 `completed` 和地形难度课程。每次尝试只结算一次，仍在对齐的回合暂不结算。
+`success_rate` 和 `failure_rate` 以本轮 `completed` 为分母，回合指标 `success` 也包含对齐失败。
+`alignment_timeouts` 单独统计触发对齐时限的次数，属于 `alignment_failures` 的子集。
+发生过对齐的回合记录 `align_duration_s`、`align_height_miss_rate` 和 `align_yaw_miss_rate`。
+后两项分别为该回合对齐期间高度、偏航超限的控制拍占比，同一拍可同时超限。
+`reward_align_success`、`reward_align_time` 和 `reward_align_timeout` 记录各项对齐奖励的回合累计。
+对齐失败不额外扣越障失败奖励，行进奖励、最大进度和行进耗时仅统计已起步的回合。
 checkpoint 保存各地形奖励权重、当前难度和未满判定窗口的累计样本，加载后物理回合和运行 buffer 按统一 reset 流程重建。
 
 ### Reset 恢复
@@ -198,33 +249,42 @@ recovery 的 `config.py` 中，`NGXY_RESET_POSE_FILES` 指定当前模型在 `re
 `clearance_m=None` 可关闭此校正。
 
 课程切换后，下次 reset 自动使用最新概率和范围。概率为 0 或将 `reset_pos` 设为 `None` 时，
-初始姿态继续由 env 的 `base_init_*`、`default_joint_pos` 和 `reset_joint_pos` 决定。
+普通复位采用 `base_init_*` 和 `default_joint_pos`。旧配置若显式提供 `reset_joint_pos`，仍按该配置覆盖关节位置。
 
 ### Jump 命令输入
 
+平地和跳台的默认高度指令由 `tasks/jump/config.py` 的 `get_height_profile()` 生成。
+`jump.height_profile` 中的高度指 base 原点到两侧轮底的平均竖直距离。腾空净空的目标值由档位高度加 `jump.clearance_margin_m` 得到。
+
+| 配置项 | 默认值 | 用途 |
+| --- | --- | --- |
+| `approach_height_m.JUMP_20` | 0.10 m | 小跳助跑和伸腿起点 |
+| `approach_height_m.JUMP_40` | 0.08 m | 大跳助跑和伸腿起点 |
+| `extended_height_m` | 0.25 m | 两档伸腿终点 |
+| `retracted_height_m` | 0.08 m | 两档收腿终点 |
+| `retract_duration_s` | 0.10 s | 从伸腿终点到收腿终点的用时 |
+
 1. 平地按重采样周期采样新的 locomotion 命令。
-2. `jump.on_resample` 消费请求或按概率选择 jump 和模式，无角速度门控。命中后保持本次采样的 `vx`，将 yaw 设为 0、高度设为 `jump_height_reference.min_distance_m`；未命中时直接使用新命令。
-3. 在当前 8 s 命令窗口末尾留出完整 jump 周期：默认先直行 6.9 s，最后 1.1 s 执行 jump。recovery 完成后的重采样也对齐下一固定采样边界，剩余时间不足时下一控制步开始输入。准备阶段 jump 模式与相位为零，使用 locomotion 奖励。
-4. 到时才输入模式 one-hot、相位编码与高度轨迹，保持准备阶段的 `vx` 和零 yaw；模式输入分别持续 0.6/0.8 s，jump 周期结束后恢复直行命令，并在采样边界正常重采样。
+2. `jump.on_resample` 消费请求或按概率选择模式。命中后保持本次采样的 `vx`，将 yaw 角速度置零。JUMP_20 全程以 0.10 m 助跑，JUMP_40 全程以 0.08 m 助跑。助跑期间使用 locomotion 奖励，模式和相位观测为零。
+3. 默认在 8 s 窗口的第 6.9 s 直接伸腿，开始 1.1 s 跳跃周期。伸腿开始时才输入模式和相位，模式输入分别持续 0.6/0.8 s。两种模式都用 0.20 s 伸到 0.25 m，再用 0.10 s 收到 0.08 m。
 
 平地的 `jump.request(mask, mode=0)` 只排队，下一次命令重采样时安排在窗口末尾触发。
-平地和越障都可调用 `env.jump.trigger(mask, mode=0)` 立即跳跃，返回实际接收的环境掩码。
-恢复、起步调整或跳跃中的行忽略请求。越障不触发周期随机跳跃，起跳时机由调用方决定。
-eval 的 J 使用 `jump.trigger(mask, mode=0, restart=True)`：每次按下都立即从第 0 步重新输入当前所选模式，
-不受恢复状态、已有跳跃或特殊地形限制；打断恢复，使用当前键盘 locomotion 命令，保留物理状态和策略记忆。
+平地和越障都可调用 `env.jump.trigger(mask, mode=0)` 直接启动所选模式，返回实际接收的环境掩码。
+恢复、起步调整或跳跃中的行忽略普通触发。越障不触发周期随机跳跃。
+eval 的 J 使用 `restart=True`，可打断恢复或已有跳跃。默认两档均立即伸腿。
 reset 不触发 jump，并清除待执行的跳跃；准备、恢复或跳跃执行中不接受新的命令采样覆盖。
 常规命令重采样仍按回合内的固定周期触发。jump 结束恰好遇到采样边界时，本拍正常采样下一窗口命令。
 
-jump buffer 保留起跳/落地历史、连续与累计腾空计数、奖励峰值及追回状态。
-`rebound_seen` 记录首次落地后再次双轮离地，直到本次 jump 重置，供二次起跳相关奖励读取。
-轮心位置、当前成功结果和冲击速度按需计算；模式与相位观测直接由当前状态生成。
+jump buffer 保留起跳和落地历史、连续腾空计数、净空峰值及上一步峰值。
+`rebound_seen` 记录首次落地后再次双轮离地，供跳台落稳判定使用。
+模式与相位观测直接由当前状态生成。
 跳跃开始时缓存准备阶段的直行命令，供 jump 结束后使用。
 
 每个控制步只结算实际执行阶段的奖励：recovery、jump 或 locomotion。
 组件完成的最后一步仍归该组件，奖励先结算，再发布下一步命令。
 全量与局部 reset 均按 mask 清理各自的 buffer 和奖励累计。
 
-### 旧奖励初步适配
+### 起身和跳跃奖励
 
 recovery 沿用旧版起身奖励的形状和默认权重，保留新框架已有的六个简称：
 `height`、`balance`、`leg_angle`、`success`、`speed`、`failure`。
@@ -232,47 +292,76 @@ recovery 沿用旧版起身奖励的形状和默认权重，保留新框架已�
 动作平滑、轮子离地和机身接触奖励。完成起身后的静止跟踪由 locomotion 负责。
 当前没有旧版动态释放标记，因此不接入“动态释放至首次落地期间免除离地惩罚”的分支。
 
-jump 先迁入旧版平地跳的奖励公式、默认权重和参数，权重位于
-`tasks/jump/config.py:get_reward_cfg()`：
+平地跳和跳台共用 `tasks/jump/config.py` 中的 `JUMP_REWARD_SCALE = 0.30`。
+创建默认配置时，Jump 除物理死亡外的所有权重以及跳台三项专属权重均乘此系数。
+存档中保存缩放后的权重，加载时不会再次缩放。默认控制周期 0.01 s 下，Jump 成功一次 +30，
+物理死亡 −100。跳台另计通关 +5 或失败 −10。
+
+Jump 共 17 项，以下分值按默认控制周期和缩放系数计算。
 
 | 阶段 | 奖励与状态 |
 | --- | --- |
-| 起跳 | 支撑力、向上速度、最后支撑拍的起跳速度、连续腾空资格事件 |
-| 腾空 | 首次合格腾空峰值、增量高度进度、缺高/超高、离地间隙、姿态/腿角和空转轮速 |
-| 落地 | 首次任意轮/机身触地前的竖直速度、三轴加速度、软着陆和落地稳定奖励 |
-| 结果 | 合格腾空达到高度门槛的一次性成功、失效或窗口结束未成功时的一次性失败 |
+| 全程跟踪与姿态（4 项） | 前向速度、yaw 角速度、机身平衡、两腿对称 |
+| 动作与接触约束（5 项） | 轮和腿的动作变化、离地轮速、腿到限位后继续伸腿、机身或腿部碰撞 |
+| 起跳（1 项） | 支撑期按向上速度与参考速度的比值计分，每拍限制在 −0.45 至 +0.45 |
+| 腾空（2 项） | 首次合格腾空只奖励新增净空，累计最多 +3.6。超过目标 3 cm 后只扣新增超高 |
+| 落地（2 项） | 首次触地起惩罚机身三轴加速度平方。净空达标且双轮支撑后，按姿态、角速度和竖直速度奖励落稳 |
+| 结果（3 项） | 成功一次 +30，失败按净空缺额比例扣 0 至 1.5 分，物理死亡另扣 100 分 |
 
-高度以每次触发 jump 时的当地地面为固定基准。当前模型的 base 目标为 `0.34/0.52 m`，
-base 和轮底的成功门槛分别为 `0.32/0.52 m` 和 `0.22/0.42 m`。起跳前后使用
-`0.11–0.29 m` 的基座到轮底距离轨迹。达到高度门槛即可记录成功。软着陆和落地稳定奖励独立结算。
+腾空净空以起跳地面为基准，每拍取左右轮底和机身底面三者的最低高度，再记录首次合格腾空的峰值。
+机身底面按 base_link 原点下方 `base_bottom_offset_m = 0.04 m` 估算，原点高 0.08 m 时底面高 0.04 m。
+默认跨台余量为 0.02 m，20/40 cm 档的平地成功净空为 0.22/0.42 m。
+两轮与机身底面须在同一拍达标。按收腿高度 0.08 m 估算，计算起跳速度用的 base 原点目标为 0.30/0.50 m。
+净空进度在目标处封顶，超高缓冲由 `clearance_excess_buffer_m = 0.03 m` 设置。
 落地后站高和二次腾空不能补成绩。
-`JumpRewardState` 保存连续腾空资格与峰值；倾角超限或 env 物理终止会撤销已认可的峰值，
-追回已发高度进度和成功奖励，并补齐已结算的缺高惩罚。成功奖励只撤回一次，
-最终统计按跳跃窗口结束或回合终止时的有效结果计算。过倾阈值由 `jump_max_tilt_deg` 配置。
+连续腾空满 0.06 s 后计入这段腾空的峰值。倾角超过 `jump_max_tilt_deg` 或 env 物理终止时，
+清零有效峰值，一次性追回已发净空进度和成功奖励。每次跳跃最多结算一次失败扣分。
+最终统计按跳跃窗口结束或回合终止时的有效结果计算。
 
-结果事件在 env 判断本拍终止后、reset 前结算。它们用于奖励，保持现有 env 终止规则；
-窗口结束后仍返回 locomotion，奖励中的成功或失败不额外 reset。
-台阶几何、助跑、落台判定和按地形分组的权重暂未迁入。
+平地跳的结果在 env 判断本拍终止后、reset 前结算。窗口结束后返回 locomotion，成功或失败不额外 reset。
+
+#### 单级跳台
+
+`jump_step_20` 和 `jump_step_40` 分别使用 20 cm 和 40 cm 单级台阶，复用越障的地块、对齐和统计。
+第 12000 轮开启平地跳跃，第 14000 轮两档跳台各获得 10% 的出生采样权重。训练入口默认 20000 轮。
+普通复位从关节零位、离地 0.08 m 开始。两档均在台阶前 3–4 m 出生。对齐和助跑时，20 cm 档使用 0.10 m，40 cm 档使用 0.08 m。
+
+训练和自动评估按 `jump.distance_tables` 对前进速度指令线性插值，以 base 到台阶前沿的水平距离触发。
+例如 2 m/s 时，20 cm 档距前沿 0.60 m 时伸腿，40 cm 档距前沿 0.80 m 时伸腿。手动评估保留按键触发。
+
+跳台要求合格腾空、首次落在台面，跳跃窗口结束时双轮均超过前沿 0.30 m，并已连续稳定支撑至少 0.16 s。
+助跑超时或落台失败会结束本次训练回合。按地形查看 `terrain_success/<地形>/overall_pct`，
+用 `terrain_cross/<地形>/trigger_error_m` 检查实际伸腿距离与表值的差异。
+
+两档跳台在 `tasks/terrain_cross/config.py` 分别配置下列事件奖励，直接按分值结算，不乘控制周期。
+TensorBoard 按地形记录每回合的 `terrain_cross/<地形>/reward_<奖励名>`。
+
+| 奖励名 | 默认分值 | 计算方式 |
+| --- | ---: | --- |
+| `step_edge_clearance` | 0 至 +3 | 左右轮首次向前越过前沿时，按相邻两拍插值估算该轮与机身底面中较低者的净空。高出台面 0 至 2 cm 线性给每轮 0 至 1.5 分，超过 2 cm 封顶。 |
+| `step_landing_depth` | 0 至 +3 | 合格起跳后首次触地须有轮子在台面承重。按较靠后的轮心越过前沿的水平距离线性计分，30 cm 封顶，落地后继续前进不补分。 |
+| `step_wall_collision` | −3 | 轮子或腿部首次撞击前沿立面时扣一次，包含失败当拍。只统计距立面 1 cm 内、单位法向的 x 分量绝对值至少 0.5 且法向力超过轮接触阈值的接触点。 |
+
+两档的过沿净空奖励共用 `jump.clearance_margin_m`，落点奖励按 `terrain_cross.step_landing_depth_m` 封顶。这些奖励独立于落稳通关判定。
 
 共享物理奖励可以复用 env 的计算函数；每个组件仍拥有独立的权重、输出和回合累计。
 jump 权重支持标量或按 `JUMP_20/JUMP_40` 排列的列表。
-奖励形状按物理量配置：`height_sigma`、`tilt_sigma`、`lin_vel_sigma`、`vertical_vel_sigma`、
-`ang_vel_sigma` 和 `flight_leg_angle_limit_deg`。飞行/落地共用姿态尺度，yaw 跟踪/落地角速度
-共用角速度尺度；sigma 是指数分母，单位与对应误差平方一致。未启用的收腿奖励及其参数已移除。
-缩放沿用旧版：recovery 的成功、速度和失败事件不乘 `dt`；jump 只有 `death` 不乘 `dt`，
-其余项（包括起跳、成功和失败事件）均乘 `dt`，避免迁移后事件奖励放大 100 倍。
+前向速度跟踪使用 `lin_vel_sigma`。落地稳定使用 `tilt_sigma` 和 `vertical_vel_sigma`，
+yaw 跟踪与落地 roll/pitch 角速度共用 `ang_vel_sigma`。sigma 是指数分母，单位与对应误差平方一致。
+recovery 的成功、速度和失败事件不乘 `dt`。Jump 只有 `death` 不乘 `dt`，其余项均乘 `dt`。
 
 除起步调整外，特殊地形的静止命令统一使用 locomotion 奖励与跟踪门控，不使用各地形的行进权重，
 也不结算越障附加奖励（包括独立的落地稳定窗口）。公共静止权重位于
 `tasks/terrain_cross/config.py` 的 `TERRAIN_REWARD_OVERRIDES["standing"]`，默认留空：
 未列出的项实时继承 locomotion 当前课程权重；填入同名项即可对所有特殊地形统一覆盖，
-例如 `"base_balance": -20.0`，权重 `0.0` 表示关闭。平地不受该配置影响。
+例如 `"base_balance": -20.0`，权重 `0.0` 表示关闭。平地、起步调整和通关后的控制拍不受该配置影响。
 课程可通过 `terrain_cross.standing_reward_scales` 更新覆盖，覆盖值随组件状态保存和恢复。
 
-stairs_up 的 `stairs_up_wheel_support` 是双轮台面支撑奖励：两轮都在入口之后的
-升高台阶面上产生超过接触阈值的向上法向支撑力时取 1，允许分别位于不同级台阶。
+stairs_up 的 `stairs_up_wheel_support` 只奖励双轮在升高台面承重时取得的新增最远进度。
+两轮各自向上的法向支撑力都须超过接触阈值，允许分别位于不同级台阶。
 入口前地面、仅单轮上台、撞立面或墙面摩擦不计；机身接触、失败和静止命令不计。
-默认权重为 `5.0`，逐拍按 `dt` 累计，越障结束后停止；权重位于
+与 `progress` 共用归一化进度纪录，每拍奖励为 `0.5 × progress_delta`，不乘 `dt`。
+停留、退回再走到原位置、到达终点后的稳定等待均不加分。默认每回合最多 +0.5，权重位于
 `TERRAIN_REWARD_OVERRIDES["stairs_up"]`，台面高度容差复用 `wheel_wall_force.surface_tolerance_m`。
 
 stairs_up 的 `stairs_up_wheel_airborne` 在非静止命令、有效越障且机身无接触时生效：
@@ -292,14 +381,38 @@ stairs_up 的 `stairs_up_leg_retraction` 仅在非静止命令下生效：baseli
 
 `platform_ridge_up` 同样启用双轮台面支撑、首次双轮离地、入台后缩腿和腾空撞立面四项奖励，
 名称依次为 `platform_ridge_up_wheel_support/wheel_airborne/leg_retraction/wheel_wall_force`。
-默认权重与当前 stairs_up 一致，为 `5.0/5.0/200.0/-0.05`，可在
-`TERRAIN_REWARD_OVERRIDES["platform_ridge_up"]` 独立调整，支撑与撞立面按 `dt` 积分，
-离地与缩腿不乘 `dt`。入口低平台已移除，其原位置为平地；窄凸台和后方平台的位置、高度保持不变。
+各项权重可在 `TERRAIN_REWARD_OVERRIDES["platform_ridge_up"]` 独立调整。
+支撑按新增最远进度计分，默认每回合最多 +0.5。四项中只有撞立面按 `dt` 积分。
+入口低平台已移除，其原位置为平地；窄凸台和后方平台的位置、高度保持不变。
 支撑覆盖窄凸台和后方平台的真实顶面，允许双轮位于不同台面；
 撞立面只计算各段实际外露的高度范围，任一轮有地面支撑时关闭。
 缩腿基准在 baselink 首次越过凸台入口且位于台面上方时固定，每回合累计上限为凸台高度。
 事件防重复、部分 reset、静止命令和越障结束的计分规则与 stairs_up 相同；接触容差使用本地形的
 `wheel_wall_force.normal_x_min/surface_tolerance_m`。
+
+### 下行平台凸台的三段奖励
+
+`platform_ridge_down` 沿 +x 从 30–34 cm 高的出发平台翻过 35 cm 高、15 cm 宽的窄脊，
+经过 20 cm 高、80 cm 长的中间平台，最后下到地面。计分使用各地块的实际几何。
+在 `tasks/terrain_cross/config.py` 的 `TERRAIN_REWARD_OVERRIDES["platform_ridge_down"]` 调整各项上限。
+
+| 奖励项 | 每回合上限 | 计分条件 |
+| --- | ---: | --- |
+| `platform_ridge_down_crest` | +0.50 | 双轮翻脊进度刷新纪录 |
+| `platform_ridge_down_platform_landing` | +0.50 | 中间平台首次着地后双轮稳定承重前进 |
+| `platform_ridge_down_ground_landing` | +0.75 | 最后一级下到地面后双轮稳定承重前进 |
+
+翻脊时，先将每个轮子的前进距离和轮底抬升高度分别归一化到 [0, 1]。
+前进区间从轮心距入口一个轮半径处到窄脊出口，抬升区间从出发平台顶面到脊顶。
+两者相乘后取左右轮较小值，仅奖励超过历史最高值的增量。两轮都须在出口前或出口后一个轮半径内。
+
+两处落地各有独立的 0.12 s 窗口。任一轮的轮底在目标表面高度 ±2 cm 内、轮心位于该段，
+且向上的法向支撑力超过轮接触阈值时开启。双轮同时满足条件才给分。
+得分随竖直速度、横滚和俯仰角速度、机身倾角增大而衰减，并乘以前进速度与指令速度之比（限于 0–1）。
+每拍按窗口总拍数均分上限，弹起或停车不会重开窗口。跳过中间平台仍可获得最终落地奖励。
+
+三项均不额外乘 `dt`，只在越障活动期间结算。静止命令、机身接触、越界和终止时不给分。
+TensorBoard 在 `terrain_cross/platform_ridge_down/reward_<奖励项>` 记录各项回合累计值。
 
 ## 配置与入口
 
@@ -403,7 +516,7 @@ python -m src.genesis.eval --exp-name wheel_leg_infantry
 ```
 
 eval 的可视化窗口支持方向键控制速度/转向、PgUp/PgDn 调整高度、Space 停止，
-`1/2` 选择 `JUMP_20/JUMP_40`（默认 20 cm），`J` 立即跳跃。
+`1/2` 选择 `JUMP_20/JUMP_40`（默认 20 cm），手动控制时同步设置对应的助跑高度。`J` 启动所选模式。
 跳跃期间保留起跳时的前向速度，结束后恢复键盘命令；恢复或跳跃期间重复按 `J` 不排队。
 `R` 从 checkpoint 保存的姿态池随机复位并执行 recovery，`Backspace` 跳过姿态池使用普通复位，
 两者均清空策略记忆，且不会修改后续自动复位的课程概率。未配置姿态池时 `R` 输出提示。

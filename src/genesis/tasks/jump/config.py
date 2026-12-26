@@ -1,28 +1,50 @@
 """命令重采样时可插入的跳跃输入；不创建独立场景或任务配额。"""
 
+from assets.robot.ngxy_infantry_v1.limits import MAX_BASE_HEIGHT_M, MIN_BASE_HEIGHT_M, STANDING_HEIGHT_M
+
 PHASE_NAMES = ("takeoff", "flight", "landing")
 MODE_NAMES = ("JUMP_20", "JUMP_40")
 MODE_HEIGHTS = (0.20, 0.40)
+# 平地跳、跳台共用。只在构建默认配置时缩放，存档和课程使用实际权重。
+JUMP_REWARD_SCALE = 0.30
 
 
-def get_cfg(*, standing_height_m=0.22, max_height_m=0.40):
+def get_height_profile(*, standing_height_m=STANDING_HEIGHT_M):
+    """平地跳和跳台共用的高度指令，按 base 到左右轮底的平均竖直距离定义。"""
+    return {
+        "approach_height_m": {  # 助跑高度，也是伸腿起点。
+            "JUMP_20": standing_height_m,
+            "JUMP_40": MIN_BASE_HEIGHT_M,
+        },
+        "extended_height_m": MAX_BASE_HEIGHT_M,  # 伸腿结束时的高度。
+        "retracted_height_m": MIN_BASE_HEIGHT_M,  # 腾空收腿后的高度。
+        "retract_duration_s": 0.10,
+    }
+
+
+def get_cfg():
     return {
         "probability": 0.0,
         "mode_probabilities": [0.5, 0.5],
+        # 只用于跳台，依次为 JUMP_20、JUMP_40。前进指令 m/s → 伸腿时 base 距台阶前沿 m。
+        "distance_tables": [
+            [[0.0, 0.35], [0.8, 0.35], [1.0, 0.40], [2.0, 0.60], [3.0, 0.75]],
+            [[0.0, 0.65], [1.5, 0.65], [2.0, 0.8], [3.0, 0.95]],
+        ],
+        "step_landing": {
+            "margin_m": 0.02, "stable_time_s": 0.16, "max_vertical_speed_m_s": 0.35,
+            "max_tilt_deg": 10.0, "approach_timeout_s": 8.0,
+        },
         "jump_phase_durations_s": {"takeoff": 0.20, "flight": 0.40, "landing": 0.50},
         "jump_input_duration_s": [0.60, 0.80],
-        "jump_height_reference": {
-            "min_distance_m": standing_height_m, "max_distance_m": max_height_m, "retract_duration_s": 0.10,
-        },
-        # 空中机身目标和成功门槛随站立高度换算，轮底净空直接以起跳地面为基准。
-        "clearance_targets_m": [standing_height_m + 0.23, standing_height_m + 0.41],
-        "ground_success_wheel_clearance_m": [0.22, 0.42],
-        "ground_success_base_height_m": [standing_height_m + 0.21, standing_height_m + 0.41],
-        "flight_wheel_clearance_base_offset_m": standing_height_m - 0.02,
-        "ground_base_height_excess_buffer_m": 0.03,
+        "height_profile": get_height_profile(),
+        # 取机身底面和两轮轮底中最低的一处，目标净空 = 档位高度 + 跨台余量。
+        "base_bottom_offset_m": 0.04,  # 底面在 base_link 原点下方 4 cm，原点高 8 cm 时底面高 4 cm。
+        "clearance_margin_m": 0.02,  # 两档共用，跳台过沿奖励也在此余量封顶。
+        "clearance_excess_buffer_m": 0.03,  # 超过目标净空 3 cm 后开始扣分。
         "jump_max_tilt_deg": 20.0,
         "takeoff_min_airborne_time_s": 0.06,
-        "takeoff_min_wheel_clearance_m": 0.01,
+        "takeoff_min_wheel_clearance_m": 0.02,
         "landing_height_tolerance_m": 0.025,
         **get_reward_cfg(),
     }
@@ -30,53 +52,42 @@ def get_cfg(*, standing_height_m=0.22, max_height_m=0.40):
 
 def get_reward_cfg():
     """奖励形状参数、共享奖励及各阶段权重。"""
-    return {
-        "height_sigma": 0.02,  # 腾空 base 高度误差，m²。
-        "tilt_sigma": 0.04,  # 飞行/落地共用的机身倾斜误差尺度。
+    config = {
+        "tilt_sigma": 0.04,  # 落地倾斜误差尺度。
         "lin_vel_sigma": 0.2,  # 前向速度跟踪误差，(m/s)²。
-        "vertical_vel_sigma": 0.05,  # 落地冲击与竖直速度误差，(m/s)²。
+        "vertical_vel_sigma": 0.05,  # 落地竖直速度误差，(m/s)²。
         "ang_vel_sigma": 0.02,  # yaw 跟踪与落地 roll/pitch 角速度误差，(rad/s)²。
-        "flight_leg_angle_limit_deg": 3.0,  # 相对机身的腾空虚拟腿摆角容差。
-        "takeoff_wheel_push_force_reference_n": 400.0,  # 两轮向上法向支撑力之和的归一化参考，单位 N。
+        # 除 death 外，以下基准权重统一乘 JUMP_REWARD_SCALE，结算时再乘 dt。
         "reward_scales": {
-            "base_balance": -10.0,
-            "leg_symmetry": -10.0,
-            "leg_symmetry_bonus": 10.0,
+            # 全程跟踪与姿态
             "tracking_lin_vel": 10.0,
             "tracking_ang_vel": 20.0,
-            "joint_vel": -0.005,
-            "airborne_wheel_vel": -0.05,
+            "base_balance": -10.0,
+            "leg_symmetry": -10.0,
+            # 动作与接触约束
             "wheel_action_rate": -1.0,
             "leg_action_rate": -0.1,
-            "wheel_action_acc": -0.5,
-            "leg_action_acc": -0.05,
+            "airborne_wheel_vel": -0.05,
             "leg_extension_at_limit": -10.0,
             "base_contact": -150.0,
-            "jump_invalid": -10.0,
-            "takeoff_event": 100.0,
-            "flight_height_shortfall": -300.0,
-            "flight_height_excess": -50000.0,  # 新增超高 / 目标高度；超过缓冲后抵消峰值增益。
-            # 持续项按每秒计，避免起跳速度和超高收益压过成功奖励。
-            "takeoff_upward_velocity": 150.0,
-            "takeoff_wheel_push": 100.0,  # 起跳接触期按 Fz / 参考力线性给分
-            "takeoff_vertical_velocity": 2000.0,
-            # 腾空
-            "flight_airtime": 2.0,
-            "flight_balance": 15.0,
-            "flight_height_progress": 1200.0,
-            "flight_height_tracking": 100.0,
-            # 当前按平地跳权重结算。
-            "flight_wheel_clearance": 100.0,
-            "flight_leg_angle": -100.0,
-            # 落地
-            "landing_vertical_velocity": 0.0,
-            "landing_base_acceleration": -0.01,  # 三轴加速度平方和；100 m/s² 持续一拍扣 1。
-            "soft_landing": 0.0,
+            # 起跳、腾空、落地
+            "takeoff_upward_velocity": 150.0,  # 支撑期持续引导，达到参考起跳速度后封顶。
+            "flight_height_progress": 1200.0,  # 只奖励新增的有效净空，失稳时追回。
+            "flight_height_excess": -50000.0,  # 只扣超过缓冲的新增净空。
+            "landing_base_acceleration": -0.01,
             "landing_stability": 100.0,
-            "landing_airborne": -10.0,  # 首次触地后，任一轮仍未着地即逐步惩罚。
-            # 任务结果
-            "death": -100.0,
+            # 一次性结果
             "task_success": 10000.0,
-            "task_failure": -500.0,
+            "task_failure": -500.0,  # 失败时按净空缺额结算一次。
+            "death": -100.0,
         },
     }
+    scales = config["reward_scales"]
+    for name, weight in scales.items():
+        if name == "death":
+            continue
+        if isinstance(weight, (list, tuple)):
+            scales[name] = [v * JUMP_REWARD_SCALE for v in weight]
+        else:
+            scales[name] = weight * JUMP_REWARD_SCALE
+    return config

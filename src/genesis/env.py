@@ -607,7 +607,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
                     self.true_tof_distances[due] = self.tof.read_ground_truth(env_ids=due)
                     self.true_tof_history.append(self.true_tof_distances, due)
         self._update_imu_measurements()
-        self._update_wheel_contact()
+        contacts = self._update_wheel_contact()
 
         self.leg_length = compute_leg_length(
             self.joint_pos,
@@ -627,7 +627,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
         ########### 判断终止 ###########
         time_out = self._update_termination()
-        self.terrain_cross.update(self)
+        self.terrain_cross.update(self, contacts=contacts)
 
         ########### 计算奖励 ###########
         self.reward_buf.zero_()
@@ -636,7 +636,10 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
         ########### 重采样指令 ###########
         self.jump.apply_commands(self.commands)
-        resample_commands = (self.episode_length_buf % self.resample_step == 0) | self.recovery.buffers.just_completed
+        window_step = self.episode_length_buf % self.resample_step
+        resample_commands = (window_step == 0) | self.recovery.buffers.just_completed
+        # 若跳跃跨过采样边界，结束当拍补采下一窗口的指令。
+        resample_commands |= self.jump.buffers.just_completed & (window_step < self.jump.buffers.elapsed_steps)
         self._resample_commands(resample_commands & ~self.reset_buf)
 
         ########### 计算timeout ###########
@@ -1260,6 +1263,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.base_contact.copy_((body_contact_forces > self.base_contact_force_threshold).any(dim=1).to(dtype=gs.tc_float))
         # 任一基座/腿部 link 碰撞都会关闭存活奖励；轮子离地由 wheel_airborne 单独约束。
         self.alive_gate.copy_((self.base_contact < 0.5).to(dtype=gs.tc_float))
+        return contacts
 
     # ============ 诊断与可视化 ============
     def get_observation_components(self, env_idx=0):

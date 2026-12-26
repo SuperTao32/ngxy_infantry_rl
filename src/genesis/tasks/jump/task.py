@@ -7,7 +7,7 @@ import torch
 
 from .buffers import JumpBuffers
 from .config import MODE_NAMES
-from .height_reference import resolve_height_reference, resolve_retract_duration, sample_height_reference
+from .height_reference import resolve_height_profile, sample_height_reference
 from .phase import resolve_input_durations, validate_phase_durations
 from .rewards import JumpRewards
 from ..metrics import TaskMetrics
@@ -24,10 +24,12 @@ class Jump:
         self.input_steps = torch.tensor([math.ceil(value / env.dt) for value in inputs], device=env.device)
         self.duration_steps = torch.maximum(self.input_steps, self.input_steps.new_full((), math.ceil(sum(self.phase_durations) / env.dt)))
         self.mode_probabilities = torch.tensor(self.config["mode_probabilities"], device=env.device)
-        self.min_height, self.max_height = resolve_height_reference(self.config)
-        self.retract_duration = resolve_retract_duration(self.config)
+        approach, self.extended_height_m, self.retracted_height_m, self.retract_duration_s = resolve_height_profile(
+            self.config["height_profile"]
+        )
+        self.approach_heights = env.commands.new_tensor(approach)
         self.buffers = JumpBuffers(env, self.config, self.phase_durations)
-        self.rewards = JumpRewards(env, self.buffers, self.config, self.phase_durations)
+        self.rewards = JumpRewards(env, self.buffers, self.config)
 
     def apply_curriculum(self, values):
         """概率只影响后续命令重采样，当前跳跃继续执行。"""
@@ -47,18 +49,19 @@ class Jump:
         self.buffers.pending_mode[mask] = mode
 
     def trigger(self, mask, mode=0, *, restart=False):
-        """立即跳跃；eval 的 restart 每次从第 0 步重新输入。"""
+        """立即开始所选模式，eval 的 restart 可打断当前动作。"""
         env = self.env
         if restart:
             if not env.evaluation:
                 raise ValueError("jump restart is only available during evaluation")
-            self.request(mask, mode)
-            env.recovery.buffers.reset(mask, active=False)
-            self._start(env, mask, self.buffers.pending_mode[mask].clone(), env.commands[mask, 0].clone())
-            return mask
-        selected = mask & ~env.recovery.buffers.active & ~env.terrain_cross.aligning & ~self.buffers.active
+            selected = mask
+        else:
+            selected = mask & ~env.recovery.buffers.active & ~env.terrain_cross.aligning
+            selected &= ~self.buffers.active
         self.request(selected, mode)
-        self._start(env, selected, self.buffers.pending_mode[selected].clone(), env.commands[selected, 0].clone())
+        if restart:
+            env.recovery.buffers.reset(mask, active=False)
+        self._start(env, selected, self.buffers.pending_mode[selected], env.commands[selected, 0])
         return selected
 
     def on_resample(self, env, mask):
@@ -80,7 +83,7 @@ class Jump:
         remaining_steps = env.resample_step - env.episode_length_buf[ids] % env.resample_step
         buffers.start_step[ids] = env.episode_length_buf[ids] + (remaining_steps - self.duration_steps[modes]).clamp_min(0)
         env.commands[ids, 1] = 0.0
-        env.commands[ids, 2] = self.min_height
+        env.commands[ids, 2] = self.approach_heights[modes]
 
     def _start(self, env, selected, modes, forward_velocity):
         ids = selected.nonzero(as_tuple=False).flatten()
@@ -88,6 +91,13 @@ class Jump:
             return
         buffers = self.buffers
         buffers.start(env, selected, modes, forward_velocity)
+        step_jump = getattr(env.terrain_cross, "step_jump", None)
+        if step_jump is not None:
+            on_step = selected & (step_jump.mode >= 0)
+            step_jump.actual_distance[on_step] = step_jump.edge[on_step] - env.base_pos[on_step, 0]
+            step_jump.requested.logical_or_(on_step)
+            step_jump.landed_on_top[on_step] = False
+            step_jump.stable[on_step] = 0
         self.metrics.start(selected, buffers.mode)
         self._update_reference(env.dt)
         env.commands[ids, 0] = buffers.forward_velocity[ids]
@@ -102,7 +112,9 @@ class Jump:
     def _update_reference(self, dt):
         self.buffers.height_reference.copy_(sample_height_reference(
             self.buffers.elapsed_steps * dt, takeoff_s=self.phase_durations[0],
-            retract_duration_s=self.retract_duration, min_distance_m=self.min_height, max_distance_m=self.max_height,
+            approach_height_m=self.approach_heights[self.buffers.mode],
+            extended_height_m=self.extended_height_m, retracted_height_m=self.retracted_height_m,
+            retract_duration_s=self.retract_duration_s,
         ))
 
     def apply_commands(self, commands):
@@ -110,8 +122,8 @@ class Jump:
         commands[buffers.just_completed] = buffers.locomotion_commands[buffers.just_completed]
         # 在本拍物理与奖励结算后开始输入，准备阶段仍按 locomotion 训练。
         env = self.env
-        ready = (buffers.scheduled_mode >= 0) & (env.episode_length_buf >= buffers.start_step)
-        ready &= ~env.reset_buf & ~env.recovery.buffers.active & ~buffers.active & ~env.terrain_cross.assigned
+        scheduled = (buffers.scheduled_mode >= 0) & ~env.reset_buf & ~env.recovery.buffers.active & ~buffers.active
+        ready = scheduled & ~env.terrain_cross.assigned & (env.episode_length_buf >= buffers.start_step)
         if ready.any():
             self._start(env, ready, buffers.scheduled_mode[ready].clone(), commands[ready, 0].clone())
         commands[buffers.active, 0] = buffers.forward_velocity[buffers.active]

@@ -62,6 +62,8 @@ class KeyboardCommand:
                     print(f"[eval] recovery: {sampler.pose_names[pose_id]}" if pose_id >= 0 else "[eval] terrain reset: default pose")
             elif axis == "jump_mode":
                 self.selected_jump_mode = amount
+                if getattr(self.env, "manual_control", False):
+                    self.command[2] = float(self.env.jump.approach_heights[amount])
                 print(f"[eval] jump mode: {MODE_NAMES[amount]}")
             elif axis == "jump":
                 selected = self.env.jump.buffers.active.new_ones(self.env.num_envs)
@@ -82,5 +84,6 @@ class KeyboardCommand:
 
     def _write_command(self):
         terrain_available = ~self.env.terrain_cross.assigned | getattr(self.env, "manual_control", False)
-        selected = ~self.env.recovery.buffers.active & ~self.env.jump.buffers.active & terrain_available
+        jump = self.env.jump.buffers
+        selected = ~self.env.recovery.buffers.active & ~jump.active & terrain_available
         self.env.commands[selected] = self.env.commands.new_tensor(self.command)

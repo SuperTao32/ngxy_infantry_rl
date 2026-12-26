@@ -39,7 +39,7 @@ class MujocoProbePose:
         env = self.env
         qpos = env.model.qpos0.copy()
         if template is None:
-            qpos[env.base_qpos.start + 2] = env.standing_height
+            qpos[env.base_qpos.start + 2] = env.reset_height
             for name, position in {**env.env_cfg["default_joint_pos"], **env.env_cfg.get("reset_joint_pos", {})}.items():
                 if name not in self.coordinates and name in GAS_SPRING_COMPONENT_JOINT_NAMES:
                     continue

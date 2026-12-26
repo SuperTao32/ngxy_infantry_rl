@@ -16,8 +16,11 @@ class TerrainCrossRewards(RewardBuffer):
             env.num_envs, env.device, env.dt,
             lambda name: getattr(self, "_reward_" + name, None) or getattr(env, "_reward_" + name),
             scales, event_rewards={
+                "step_edge_clearance", "step_landing_depth", "step_wall_collision",
                 "progress", "success", "failure", "stairs_up_leg_retraction", "stairs_up_wheel_airborne",
+                "stairs_up_wheel_support", "platform_ridge_up_wheel_support",
                 "platform_ridge_up_leg_retraction", "platform_ridge_up_wheel_airborne",
+                "platform_ridge_down_crest", "platform_ridge_down_platform_landing", "platform_ridge_down_ground_landing",
             },
         )
 
@@ -80,12 +83,12 @@ class TerrainCrossRewards(RewardBuffer):
         return self.buffers.wheel_airborne.event
 
     def _reward_stairs_up_wheel_support(self):
-        """双轮均在升高的台阶面上承重时为 1，按 dt 积分。"""
+        """双轮在台面承重时只奖励新增最远进度，停留或回到旧位置不重复计分。"""
         env = self.env
         _, support_force = self._wheel_contact_forces(step_support_only=True)
         supported = (support_force > env.wheel_contact_force_threshold).all(dim=1)
         valid = ~env.reset_buf & ~env.terminated_buf & (env.base_contact < 0.5)
-        return (supported & valid).to(dtype=env.commands.dtype)
+        return torch.where(supported & valid, self.buffers.progress_delta, 0.0)
 
     def _wheel_contact_forces(self, *, step_support_only=False):
         env = self.env
@@ -155,11 +158,29 @@ class TerrainCrossRewards(RewardBuffer):
         """缩腿新纪录的增量，单位 m；事件奖励不乘 dt，伸缩或退回台阶不重新计奖。"""
         return self.buffers.retraction.delta
 
+    def _reward_platform_ridge_down_crest(self):
+        return self.buffers.ridge_down.crest_delta
+
+    def _reward_platform_ridge_down_platform_landing(self):
+        return self.buffers.ridge_down.landing_score[:, 0]
+
+    def _reward_platform_ridge_down_ground_landing(self):
+        return self.buffers.ridge_down.landing_score[:, 1]
+
     # 上行平台凸台复用上台阶的结算规则，权重和回合累计按地形独立保存。
     _reward_platform_ridge_up_wheel_support = _reward_stairs_up_wheel_support
     _reward_platform_ridge_up_wheel_airborne = _reward_stairs_up_wheel_airborne
     _reward_platform_ridge_up_leg_retraction = _reward_stairs_up_leg_retraction
     _reward_platform_ridge_up_wheel_wall_force = _reward_stairs_up_wheel_wall_force
+
+    def _reward_step_edge_clearance(self):
+        return self.env.terrain_cross.step_jump.edge_clearance
+
+    def _reward_step_landing_depth(self):
+        return self.env.terrain_cross.step_jump.landing_depth
+
+    def _reward_step_wall_collision(self):
+        return self.env.terrain_cross.step_jump.wall_collision
 
     def _reward_progress(self):
         return self.buffers.progress_delta

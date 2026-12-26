@@ -96,14 +96,83 @@ class StairsDownLanding:
         self.gate.copy_(buffers.assigned & (self.steps_left > 0))
 
 
+class RidgeDownTraversal:
+    """双轮翻脊进度和中间平台、地面各自的首次着地窗口。"""
+
+    LANDING_WINDOW_S = 0.12
+    SURFACE_TOLERANCE_M = 0.02
+    VERTICAL_SPEED_SCALE = 0.6  # m/s
+    ANGULAR_SPEED_SCALE = 3.0  # rad/s
+    TILT_SCALE = math.radians(12.0)
+
+    def __init__(self, env):
+        profiles = []
+        for name, geometry in zip(env.terrain.tile_types, env.terrain.geometries):
+            if name == "platform_ridge_down":
+                ground, platform, ridge, approach = geometry.boxes
+                profiles.append([ridge[0][0], ridge[1][0], platform[1][0],
+                                 approach[1][2], ridge[1][2], platform[1][2], ground[1][2]])
+            else:
+                # 其他地块仍参加批量计算，使用非零的宽度和高差。
+                profiles.append([0., 1., 2., 0., 1., 0., 0.])
+        self.profiles = env.commands.new_tensor(profiles)
+        self.window_steps = max(1, math.ceil(self.LANDING_WINDOW_S / env.dt - 1e-9))
+        self.best_crest = env.commands.new_zeros(env.num_envs)
+        self.crest_delta = torch.zeros_like(self.best_crest)
+        self.landing_steps = torch.zeros((env.num_envs, 2), device=env.device, dtype=torch.long)
+        self.landing_score = env.commands.new_zeros((env.num_envs, 2))
+
+    def reset(self, mask):
+        for value in (self.best_crest, self.crest_delta, self.landing_steps, self.landing_score):
+            value[mask] = 0
+
+    def update(self, env, buffers, wheels, in_lane):
+        profile = self.profiles[env.terrain_tile_index]
+        entry, exit_x, edge, approach_z, crest_z, platform_z, ground_z = profile.unbind(1)
+        x = wheels[..., 0] - env.terrain_spawn_centers[:, :1]
+        bottom = wheels[..., 2] - env.wheel_radius
+        active = buffers.was_active & in_lane & ~env.reset_buf & ~env.terminated_buf
+        valid = active & ~env._standing_command_mask() & (env.base_contact < 0.5)
+
+        # 轮心距入口一个轮半径时开始，翻脊高度按当前难度的实际高差归一化。
+        advance = (x - entry[:, None] + env.wheel_radius) / (exit_x - entry + env.wheel_radius)[:, None]
+        lift = (bottom - approach_z[:, None]) / (crest_z - approach_z)[:, None]
+        crest = (advance.clamp(0., 1.) * lift.clamp(0., 1.)).amin(dim=1)
+        near_ridge = (x <= exit_x[:, None] + env.wheel_radius).all(dim=1)
+        self.crest_delta.copy_(torch.where(valid & near_ridge, (crest - self.best_crest).clamp_min(0.), 0.))
+        self.best_crest.add_(self.crest_delta)
+
+        # 只看向上的法向支撑，避免把轮子撞立面或墙面摩擦算作着地。
+        upward = -(env.wheel_normal_force * env.projected_gravity[:, None, :]).sum(dim=-1)
+        supported = upward > env.wheel_contact_force_threshold
+        on_platform = (x >= exit_x[:, None]) & (x < edge[:, None]) & ((bottom - platform_z[:, None]).abs() <= self.SURFACE_TOLERANCE_M)
+        on_ground = (x >= edge[:, None]) & ((bottom - ground_z[:, None]).abs() <= self.SURFACE_TOLERANCE_M)
+        contact = torch.stack((on_platform, on_ground), dim=-1) & supported[..., None]
+        self._update_landings(env, contact, active, valid)
+
+    def _update_landings(self, env, contact, active, valid):
+        # 任一轮首次着地即启动计时。失去支撑或停车仍消耗窗口，反复触地无法重开。
+        ticking = (self.landing_steps > 0) | (active[:, None] & contact.any(dim=1))
+        self.landing_steps.add_(ticking).clamp_max_(self.window_steps + 1)
+        scoring = valid[:, None] & contact.all(dim=1) & (self.landing_steps <= self.window_steps)
+        vz = (env.base_lin_vel * env.projected_gravity).sum(dim=1)
+        tilt = 2. * (1. + env.projected_gravity[:, 2]).clamp_min(0.)
+        wobble = env.base_ang_vel[:, :2].square().sum(dim=1)
+        stable = torch.exp(-(vz / self.VERTICAL_SPEED_SCALE).square()
+                           - wobble / self.ANGULAR_SPEED_SCALE**2 - tilt / self.TILT_SCALE**2)
+        forward = (env.base_lin_vel[:, 0] / env.commands[:, 0].clamp_min(0.1)).clamp(0., 1.)
+        self.landing_score.copy_(torch.where(scoring, (stable * forward / self.window_steps)[:, None], 0.))
+
+
 class TerrainCrossBuffers:
-    def __init__(self, env, config, *, landing_config=None, stairs_up_retraction=False, stairs_up_airborne=False):
+    def __init__(self, env, config, *, landing_config=None, stairs_up_retraction=False, stairs_up_airborne=False, ridge_down=False):
         self.landing = StairsDownLanding(env, landing_config) if landing_config is not None else None
+        self.ridge_down = RidgeDownTraversal(env) if ridge_down else None
         self.retraction = StairsUpRetraction(env) if stairs_up_retraction else None
         self.wheel_airborne = StairsUpWheelAirborne(env) if stairs_up_airborne else None
         self.hold_steps = max(1, math.ceil(config["success_hold_s"] / env.dt - 1e-9))
         self.min_upright_cos = math.cos(math.radians(config["max_tilt_deg"]))
-        bool_names = ("assigned", "started", "active", "was_active", "success", "failure", "started_event")
+        bool_names = ("assigned", "attempted", "attempt_event", "started", "active", "was_active", "success", "failure", "started_event")
         float_names = ("start_x", "goal_x", "max_progress", "progress_delta", "success_event", "failure_event")
         for names, dtype in ((bool_names, torch.bool), (float_names, env.commands.dtype),
                              (("elapsed_steps", "stable_steps"), torch.long)):
@@ -118,6 +187,8 @@ class TerrainCrossBuffers:
     def reset(self, env, mask, assigned, goals):
         if self.landing is not None:
             self.landing.reset(mask)
+        if self.ridge_down is not None:
+            self.ridge_down.reset(mask)
         if self.retraction is not None:
             self.retraction.reset(mask)
         if self.wheel_airborne is not None:
@@ -130,8 +201,11 @@ class TerrainCrossBuffers:
         yaw = torch.deg2rad(env.base_euler[mask, 2])
         self.path_forward_xy[mask] = torch.stack((yaw.cos(), yaw.sin()), dim=-1)
 
-    def update(self, env, rear_x, in_lane, can_start):
-        self.started_event.copy_(self.assigned & ~self.started & can_start & (rear_x < self.goal_x))
+    def update(self, env, rear_x, in_lane, can_start, aligning, *, step_passed=None):
+        self.started_event.copy_(self.assigned & ~self.started & ~self.failure & can_start & (rear_x < self.goal_x))
+        # 对齐第一拍就算尝试，跳过对齐的回合仍从起步算起。进度和奖励只在起步后激活。
+        self.attempt_event.copy_(self.assigned & ~self.attempted & (aligning | self.started_event))
+        self.attempted.logical_or_(self.attempt_event)
         self.started.logical_or_(self.started_event)
         self.active.logical_or_(self.started_event)
         self.start_x.copy_(torch.where(self.started_event, rear_x, self.start_x))
@@ -147,8 +221,8 @@ class TerrainCrossBuffers:
                      & (-env.projected_gravity[:, 2] >= self.min_upright_cos))
         stable = valid & (rear_x >= self.goal_x) & supported
         self.stable_steps.copy_(torch.where(stable, self.stable_steps + 1, 0))
-        succeeded = self.was_active & (self.stable_steps >= self.hold_steps)
-        failed = self.active & env.reset_buf & ~succeeded
+        succeeded = self.was_active & ((self.stable_steps >= self.hold_steps) if step_passed is None else step_passed)
+        failed = self.attempted & env.reset_buf & ~self.success & ~self.failure & ~succeeded
         self.success_event.copy_(succeeded)
         self.failure_event.copy_(failed)
         self.success.logical_or_(succeeded)

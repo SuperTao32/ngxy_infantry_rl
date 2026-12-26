@@ -41,7 +41,7 @@ class ActorProbePose:
             env.reset(recovery=False)
         else:
             try:
-                config = get_reset_pos_cfg(template, reference_height_m=env.standing_height_m)
+                config = get_reset_pos_cfg(template, reference_height_m=env.reset_height_m)
                 sampler = RecoveryResetSampler(env, config)
             except (OSError, KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f"Cannot load {template.stem}: {exc}") from exc

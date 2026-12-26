@@ -54,6 +54,7 @@ class MujocoSimulation:
             raise ValueError("control_dt 必须是 1 ms 的正整数倍")
 
         self.standing_height = float(env_cfg.get("standing_height_m", 0.08))
+        self.reset_height = float(env_cfg.get("reset_height_m", self.standing_height))
         self.model = self._load_model(model_path, tunnel_height)
         self.data = mujoco.MjData(self.model)
         self.base = self.model.body(env_cfg.get("base_link_name", "base_link")).id
@@ -133,6 +134,7 @@ class MujocoSimulation:
             if geom.group == 0 or (self.scene == "rmuc2027" and geom.group == COLLISION_GROUP):
                 geom.group = 1
         if self.scene == "flat":
+            spec.body(self.env_cfg.get("base_link_name", "base_link")).pos[2] = self.reset_height
             spec.worldbody.add_geom(
                 name="sim2sim_floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=(0.0, 0.0, 0.05),
                 rgba=(0.32, 0.34, 0.36, 1.0), friction=(1.0, 0.01, 0.01),
@@ -141,7 +143,7 @@ class MujocoSimulation:
             field = load_field(tunnel_height)
             spec.attach(field, frame=spec.worldbody.add_frame(), prefix="")
             base = spec.body(self.env_cfg.get("base_link_name", "base_link"))
-            base.pos[:] = (*B_RED_SPAWN_XY, self.standing_height)
+            base.pos[:] = (*B_RED_SPAWN_XY, self.reset_height)
             # 保持近距离跟车视角的裁剪范围和接触标记尺寸。
             spec.stat.extent = 1.3
             spec.stat.meansize = 0.05

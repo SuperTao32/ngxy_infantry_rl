@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .action_delay import add_action_delay_argument, apply_action_delay_argument
-from .config import FRAMEWORK, env_kwargs, get_cfgs
+from .config import DEFAULT_MAX_ITERATIONS, FRAMEWORK, env_kwargs, get_cfgs
 from .motor import add_actuator_delay_arguments, apply_actuator_delay_arguments
 from .observation_delay import add_obs_delay_substeps_argument, apply_obs_delay_substeps_argument
 from .tools.distributed import launch_training, training_workers
@@ -32,7 +32,7 @@ def main(argv=None):
         "--num-gpus", "--num_gpus", type=int, metavar="N",
         help="launch N GPU workers, e.g. 2 for dual-GPU training (default: 1, or torchrun worker count)",
     )
-    parser.add_argument("--max-iterations", "--max_iterations", type=int, default=10001)
+    parser.add_argument("--max-iterations", "--max_iterations", type=int, default=DEFAULT_MAX_ITERATIONS)
     parser.add_argument("--seed", type=int, default=32)
     parser.add_argument("-v", "--vis", action="store_true")
     parser.add_argument("--cpu", action="store_true")

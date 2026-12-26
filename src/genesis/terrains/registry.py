@@ -11,10 +11,14 @@ from . import slope_up
 from . import square_wave
 from . import stairs
 from . import stairs_up
+from . import jump_step_20, jump_step_40
+
+JUMP_STEPS = (jump_step_20.PRESET, jump_step_40.PRESET)
 
 TERRAIN_REGISTRY = {
     module.PRESET: module
-    for module in (plane, stairs, platform_ridge_down, platform_ridge_up, trapezoidal_wave, square_wave, stairs_up, slope_up, slope_down)
+    for module in (plane, stairs, platform_ridge_down, platform_ridge_up, trapezoidal_wave, square_wave,
+                   stairs_up, slope_up, slope_down, jump_step_20, jump_step_40)
 }
 
 

@@ -4,7 +4,7 @@ import math
 
 import torch
 
-from .config import MODE_NAMES
+from .config import MODE_HEIGHTS, MODE_NAMES
 from .phase import phase_encoding
 from .reward_state import JumpRewardState
 
@@ -15,21 +15,24 @@ class JumpBuffers:
         self.dt = env.dt
         self.takeoff_steps = math.ceil(phase_durations[0] / env.dt - 1e-9)
         self.min_upright_cos = math.cos(math.radians(config["jump_max_tilt_deg"]))
-        self.mode_targets = env.commands.new_tensor(config["clearance_targets_m"])
-        self.mode_success_heights = env.commands.new_tensor(config["ground_success_base_height_m"])
-        self.mode_success_clearances = env.commands.new_tensor(config["ground_success_wheel_clearance_m"])
+        self.base_bottom_offset_m = float(config["base_bottom_offset_m"])
+        margin = float(config["clearance_margin_m"])
+        if not (0 <= self.base_bottom_offset_m < math.inf and 0 < margin < math.inf
+                and 0 <= config["clearance_excess_buffer_m"] < math.inf):
+            raise ValueError("Jump requires a positive clearance margin and nonnegative bottom offset and excess buffer")
+        self.mode_clearances = env.commands.new_tensor([height + margin for height in MODE_HEIGHTS])
 
         bool_names = (
             "active", "was_active", "just_completed", "has_taken_off", "has_landed",
             "success_seen", "failure_seen", "landing_support", "rebound_seen",
         )
-        long_names = ("elapsed_steps", "mode", "flight_airtime_steps", "start_step")
+        long_names = ("elapsed_steps", "mode", "start_step")
         float_names = (
-            "height_reference", "forward_velocity", "ground_height", "base_height_target",
-            "jump_base_height", "wheel_clearance", "max_wheel_clearance",
-            "takeoff_contact_vertical_velocity", "takeoff_contact_base_height",
-            "last_airborne_vertical_velocity", "base_link_acceleration_sq", "takeoff_gate", "flight_gate",
-            "jump_landing_gate", "landing_airborne_gate", "jump_landing_event", "jump_invalid",
+            "height_reference", "forward_velocity", "ground_height", "clearance_target",
+            "jump_base_height", "clearance",
+            "takeoff_contact_vertical_velocity",
+            "base_link_acceleration_sq", "takeoff_gate", "flight_gate",
+            "jump_landing_gate", "jump_landing_event", "jump_invalid",
             "task_success_event", "task_failure_event",
         )
         for names, dtype in ((bool_names, torch.bool), (long_names, torch.long), (float_names, env.commands.dtype)):
@@ -63,10 +66,10 @@ class JumpBuffers:
         self.locomotion_commands[mask] = env.commands[mask]
         self.forward_velocity[mask] = forward_velocity
         self.ground_height[mask] = env.terrain_height[mask]
-        self.base_height_target[mask] = self.mode_targets[modes]
+        self.clearance_target[mask] = self.mode_clearances[modes]
         velocity = env.robot.get_vel()[mask]
         self.base_link_velocity[mask] = velocity
-        self.takeoff_contact_base_height[mask] = env.base_pos[mask, 2] - self.ground_height[mask]
+        self.jump_base_height[mask] = env.base_pos[mask, 2] - self.ground_height[mask]
         support = (env.wheel_contact[mask] > 0.5).any(dim=1) & (env.base_contact[mask] < 0.5)
         self.takeoff_contact_vertical_velocity[mask] = torch.where(support, velocity[:, 2], 0.0)
 
@@ -74,7 +77,7 @@ class JumpBuffers:
         self.was_active.copy_(self.active)
         for event in (
             self.just_completed, self.jump_landing_event, self.task_success_event, self.task_failure_event,
-            self.takeoff_gate, self.flight_gate, self.jump_landing_gate, self.landing_airborne_gate,
+            self.takeoff_gate, self.flight_gate, self.jump_landing_gate,
         ):
             event.zero_()
         if not self.active.any():
@@ -92,22 +95,24 @@ class JumpBuffers:
         self.wheel_airborne.copy_((env.wheel_contact <= 0.5) & (gap > self.config["takeoff_min_wheel_clearance_m"]))
         wheel_touching = (env.wheel_contact > 0.5) | (gap <= 0.0)
         airborne = self.wheel_airborne.all(dim=1)
-        self.wheel_clearance.copy_((wheel_bottom - self.ground_height[:, None]).amin(dim=1))
-        # 仅平地支撑：轮底回到本次起跳地面高度，不接入旧版台阶通道/落台几何。
+        # 同一拍取最低点，避免机身和轮底在不同时刻达标也被判为成功。
+        wheel_clearance = wheel_bottom.amin(dim=1) - self.ground_height
+        self.clearance.copy_(torch.minimum(wheel_clearance, self.jump_base_height - self.base_bottom_offset_m))
+        # 起跳地面始终用于峰值统计。跳台另按台面高度和向上承重判断落地。
         target_support = (
             (env.wheel_contact > 0.5)
             & ((wheel_bottom - self.ground_height[:, None]).abs() <= self.config["landing_height_tolerance_m"])
         )
+        step_jump = getattr(env.terrain_cross, "step_jump", None)
+        if step_jump is not None:
+            target_support = torch.where((step_jump.mode >= 0)[:, None], step_jump.support(env, wheel_center_pos), target_support)
         self.landing_support.copy_(target_support.any(dim=1))
         body_clear = env.base_contact < 0.5
         supporting = self.active & (env.wheel_contact > 0.5).any(dim=1) & body_clear & ~self.has_taken_off
         self.takeoff_contact_vertical_velocity.copy_(torch.where(supporting, velocity[:, 2], self.takeoff_contact_vertical_velocity))
-        self.takeoff_contact_base_height.copy_(torch.where(supporting, self.jump_base_height, self.takeoff_contact_base_height))
         self.takeoff_gate.copy_(supporting & (self.elapsed_steps < self.takeoff_steps))
         takeoff = self.active & airborne & body_clear & ~self.has_taken_off & (self.takeoff_contact_vertical_velocity > 0.0)
         self.has_taken_off.logical_or_(takeoff)
-        in_flight = self.active & self.has_taken_off & ~self.has_landed & ~wheel_touching.any(dim=1) & body_clear
-        self.last_airborne_vertical_velocity.copy_(torch.where(in_flight, velocity[:, 2], self.last_airborne_vertical_velocity))
         landing = self.active & self.has_taken_off & ~self.has_landed & (wheel_touching.any(dim=1) | ~body_clear)
         self.jump_landing_event.copy_(landing)
         self.has_landed.logical_or_(landing)
@@ -117,37 +122,31 @@ class JumpBuffers:
         self.takeoff_gate.mul_(valid)
         self.flight_gate.copy_(self.active & self.has_taken_off & ~self.has_landed & airborne & body_clear & valid)
         self.jump_landing_gate.copy_(self.active & self.has_landed & target_support.all(dim=1) & body_clear)
-        self.landing_airborne_gate.copy_(self.active & self.has_landed & ~wheel_touching.all(dim=1))
         # 二次起跳历史供奖励使用，首次落地后再次双轮离地即锁存，不能当作首次腾空补成绩。
         self.rebound_seen.logical_or_(self.active & self.has_landed & airborne & body_clear)
-        self.flight_airtime_steps.add_((self.flight_gate > 0.5).long())
-        self.max_wheel_clearance.copy_(torch.where(
-            self.flight_gate > 0.5, torch.maximum(self.max_wheel_clearance, self.wheel_clearance), self.max_wheel_clearance,
-        ))
         self.active.logical_and_(~self.just_completed)
+
+    def clearance_reached(self):
+        state = self.jump_reward_state
+        # 世界坐标减去起跳地面时，允许微米级的浮点舍入误差。
+        return state.takeoff_qualified & (state.peak_clearance >= self.clearance_target - 1e-6)
 
     def settle_rewards(self, env):
         """env 已完成本拍终止判定；再确认峰值资格、失败追回及一次性结果。"""
         if not self.was_active.any():
-            self.jump_reward_state.clear_events()
             return
         terminated = self.was_active & env.terminated_buf
         self.jump_invalid.copy_(torch.maximum(self.jump_invalid, terminated.to(self.jump_invalid.dtype)))
         valid = self.jump_invalid < 0.5
         self.takeoff_gate.mul_(valid)
         self.flight_gate.mul_(valid)
-        self.jump_reward_state.update(
-            self.flight_gate > 0.5, self.jump_base_height, self.jump_landing_event,
-            takeoff_eligible=(self.takeoff_contact_vertical_velocity > 0.0) & valid,
-            active=self.was_active, ended=env.reset_buf | self.just_completed, valid_jump=valid,
-        )
-        height_reached = self.jump_reward_state.takeoff_rewarded & (self.jump_reward_state.peak_clearance >= self.base_height_target)
-        height_ok = (
-            (self.max_wheel_clearance > self.mode_success_clearances[self.mode])
-            & (self.jump_reward_state.peak_clearance > self.mode_success_heights[self.mode])
-        )
-        # 合格腾空达到 base/轮底高度门槛即可成功，不等待落地或连续站稳。
-        succeeded = self.was_active & height_reached & height_ok & valid & ~env.terminated_buf
+        # flight_gate 仅在向上离地后、首次触地前且未失稳时开启。
+        self.jump_reward_state.update(self.flight_gate > 0.5, self.clearance, self.was_active & ~valid)
+        # 平地看净空，跳台必须在本次起跳后落稳，和 TerrainCross 共用结果。
+        succeeded = self.was_active & self.clearance_reached() & valid
+        step_jump = getattr(env.terrain_cross, "step_jump", None)
+        if step_jump is not None:
+            succeeded = torch.where(step_jump.mode >= 0, step_jump.passed, succeeded)
         revoked = self.was_active & self.success_seen & ~valid
         self.task_success_event.copy_(torch.where(revoked, -1.0, (succeeded & ~self.success_seen).float()))
         self.success_seen.logical_or_(succeeded)

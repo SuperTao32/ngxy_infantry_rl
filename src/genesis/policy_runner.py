@@ -9,6 +9,7 @@ import torch
 from rsl_rl.utils import check_nan
 
 from .tools.run_utils import load_runner_class
+from .tasks.terrain_cross.metrics import success_layout
 from .terrains.stages import active_terrain_types, terrain_weights_at_iteration
 
 
@@ -70,6 +71,16 @@ class PolicyRunner(load_runner_class()):
         self.logger.init_logging_writer()
         start_it = self.current_learning_iteration
         total_it = start_it + num_learning_iterations
+        if hasattr(self.logger.writer, "add_custom_scalars"):
+            # 初始场景可能只有平地，布局还要包括后续课程切换时才创建的地形。
+            groups = set(self.env.terrain_cross.names)
+            stages = self.env.curriculum_cfg.get("stages", ()) if self.env.curriculum_cfg.get("enabled") else ()
+            for stage in stages:
+                if start_it <= stage["start_iteration"] < total_it:
+                    groups.update(active_terrain_types(stage.get("targets", {}).get("terrain_weights", {})))
+            groups.discard("plane")
+            if groups:
+                self.logger.writer.add_custom_scalars(success_layout(sorted(groups)))
         for it in range(start_it, total_it):
             if self._rebuild_terrain_scene(it):
                 obs = self.env.get_observations().to(self.device)

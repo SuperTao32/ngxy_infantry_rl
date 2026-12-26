@@ -6,7 +6,7 @@
     <mesh name="right_front2_link" content_type="model/stl" file="right_front2_link.STL" />
     <mesh name="right_front3_link" content_type="model/stl" file="right_front3_link.STL" />
     <mesh name="right_front4_link" content_type="model/stl" file="right_front4_link.STL" />
-    <mesh name="right_rear1_link" content_type="model/stl" file="right_rear1_link.STL" />
+    <mesh name="right_rear1_link" content_type="model/stl" file="right_rear1_link_new.STL" />
     <mesh name="right_rear2_link" content_type="model/stl" file="right_rear2_link.STL" />
     <mesh name="right_wheel_link" content_type="model/stl" file="right_wheel_link.STL" />
   </asset>
@@ -41,11 +41,11 @@
       <body name="right_rear1_link" pos="0 -0.1743 0.13622">
         <inertial pos="-0.100338 0.000575 0.002858" mass="0.366" fullinertia="0.000154466 0.002076403 0.001940068 1.6468e-05 5.3229e-05 3.171e-06" />
         <joint name="right_rear1_joint" pos="0 0 0" axis="0 1 0" range="-3.14 3.14" damping="0" armature="0.035" frictionloss="0" limited="true" />
-        <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.866667 0.909804 1 1" mesh="right_rear1_link" quat="0.5 -0.5 -0.5 -0.5" />
+        <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.866667 0.909804 1 1" mesh="right_rear1_link" />
         <geom size="0.0392212 0.130858 0.015" pos="-0.0997242 -0.0046965 -0.00417198" type="box" rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1" solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01" quat="0.5 -0.5 -0.5 -0.5" />
         <body name="right_rear2_link" pos="-0.21 -0.022496 0">
           <inertial pos="0.103686 0.008514 -0.074257" mass="0.372" fullinertia="0.001373642 0.003679575 0.002319435 -5.49e-06 0.001631836 3.928e-06" />
-          <joint name="right_rear2_joint" pos="0 0 0" axis="0 1 0" range="-0.1 1.21" damping="0.01" armature="0.001" frictionloss="0.01" />
+          <joint name="right_rear2_joint" pos="0 0 0" axis="0 1 0" range="-0.092 0.944" damping="0.01" armature="0.001" frictionloss="0.01" />
           <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="1 1 1 1" mesh="right_rear2_link" quat="0.5 -0.5 -0.5 -0.5" />
           <geom size="0.0195787 0.0375546 0.180188" pos="0.0880082 0.0148907 -0.0690527" quat="0.617944631 0.326239569 -0.334144571 -0.632502634" type="box" rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1" solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01" />
           <body name="right_wheel_link" pos="0.20565 -0.0368 -0.14942">
