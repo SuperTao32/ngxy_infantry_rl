@@ -35,6 +35,10 @@ class TerrainCross:
         self.align_tolerance_deg = float(self.config.get("align_tolerance_deg", 5.0))
         if not 0 < self.align_tolerance_deg <= 180:
             errors.append("align_tolerance_deg must be in (0, 180]")
+        self.align_height_tolerance_m = float(self.config.get("align_height_tolerance_m", 0.02))
+        hold_s = float(self.config.get("align_hold_s", 0.2))
+        if not (0 < self.align_height_tolerance_m < math.inf and 0 < hold_s < math.inf):
+            errors.append("align_height_tolerance_m and align_hold_s must be positive and finite")
         if errors:
             raise ValueError("Invalid terrain_cross config:\n- " + "\n- ".join(errors))
         self._tile_goals = env.commands.new_tensor(goals)
@@ -64,6 +68,8 @@ class TerrainCross:
         self.commands = torch.zeros_like(env.commands)
         self.parking = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
         self.aligning = torch.zeros_like(self.parking)
+        self.align_hold_steps = math.ceil(hold_s / env.dt - 1e-9)
+        self.aligned_steps = torch.zeros_like(self.terrain_ids)
         self.command_limits = {name: self._command_limits(name) for name in self.names}
         self._configure_tracking_gate()
 
@@ -119,22 +125,23 @@ class TerrainCross:
         env = self.env
         if not self.names or getattr(env, "manual_control", False):
             return
-        # 仅在起身完成时进入对正阶段，越障途中不再接管转向。
-        yaw = env.base_euler[:, 2]
         available = self.assigned & ~env.jump.buffers.active & ~env.recovery.buffers.active
-        self.aligning |= env.recovery.buffers.just_completed & ~self.parking
-        self.aligning &= available & (yaw.abs() > self.align_tolerance_deg)
-        drive = available & ~self.aligning
-        commands[drive] = self.commands[drive]
-        # 对正时保持起身高度，按偏航误差给出反向角速度，限幅 1 rad/s。
+        # 奖励结算完再放行，起步后不再因高度或朝向变化重新停车。
+        self.aligning &= (self.aligned_steps < self.align_hold_steps) & ~env.jump.buffers.active
+        commands[available] = self.commands[available]
+        # 调整期直接跟踪越障目标高度，只允许原地转向。
+        adjusting = available & self.aligning
+        yaw = env.base_euler[:, 2]
         turn_rate = (-3.0 * torch.deg2rad(yaw)).clamp(-1.0, 1.0)
-        commands[:, 0].masked_fill_(self.aligning, 0.0)
-        commands[:, 1] = torch.where(self.aligning, turn_rate, commands[:, 1])
+        turn_rate.masked_fill_(yaw.abs() <= self.align_tolerance_deg, 0.0)
+        commands[:, 0].masked_fill_(adjusting, 0.0)
+        commands[:, 1] = torch.where(adjusting, turn_rate, commands[:, 1])
 
     def reset(self, env, mask):
         self.terrain_ids[mask] = self._tile_groups[env.terrain_tile_index[mask]]
         self.commands[mask] = 0.0
-        self.aligning[mask] = False
+        self.aligned_steps[mask] = 0
+        self.aligning[mask] = False if getattr(env, "manual_control", False) else self.assigned[mask] & ~self.parking[mask]
         goals = self._tile_goals[env.terrain_tile_index]
         for index, name in enumerate(self.names):
             selected = mask & (self.terrain_ids == index)
@@ -156,7 +163,13 @@ class TerrainCross:
         half_y = env.terrain.tile_size[1] / 2 - (env.terrain.config["boundary_margin"] or 0.0)
         in_lane = ((wheels[..., 1] - env.terrain_spawn_centers[:, 1:2]).abs() < half_y).all(dim=1)
         in_lane &= ~env.terrain.out_of_bounds(env.base_pos[:, :2], env.terrain_spawn_centers)
-        can_start = ~env.reset_buf & ~env.recovery.buffers.was_active & ~self.aligning
+        # 每个物理控制步只计一次，起身完成当拍仍属于 recovery。
+        ready = ~env.reset_buf & ~env.recovery.buffers.was_active
+        aligned = (env.base_euler[:, 2].abs() <= self.align_tolerance_deg) & (
+            (env.base_height - self.commands[:, 2]).abs() <= self.align_height_tolerance_m
+        )
+        self.aligned_steps.copy_(torch.where(ready & self.aligning & aligned, self.aligned_steps + 1, 0))
+        can_start = ready & ~self.aligning
         for name, buffers in self.buffers.items():
             buffers.update(env, rear_x, in_lane, can_start)
             if buffers.retraction is not None:
@@ -186,7 +199,7 @@ class TerrainCross:
         standing_scales = self.config["standing_reward_scales"]
         for key in standing_scales.keys() & scales.keys():
             overrides[key] = torch.where(
-                self.assigned & standing, standing_scales[key], overrides.get(key, scales[key]),
+                self.assigned & standing & ~self.aligning, standing_scales[key], overrides.get(key, scales[key]),
             )
         return overrides
 

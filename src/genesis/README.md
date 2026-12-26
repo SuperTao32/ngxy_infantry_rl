@@ -109,13 +109,24 @@ Genesis 训练、评估、悬挂调试与 `tools/sysid/` 的左右腿辨识共�
 ```
 
 `terrains.<地形>.commands` 优先于公共范围，上台阶和上行平台凸台默认有独立的速度和高度。
-地形命令只在 reset 时采样一次，起身或显式跳跃结束后继续执行，通关后仍保持到回合结束。
+地形命令只在 reset 时采样一次，起步调整和显式跳跃都沿用这组目标，通关后仍保持到回合结束。
 `standing_probability=None` 跟随平地课程，停车与越障共用该次抽样结果。
 
 特殊地形按 `reset.distance_range_m` 在障碍前的地块中线出生，初速度为零。
 普通复位使用 `reset.base_height_m` 和 `reset.yaw_range_deg`。恢复复位保留快照高度、横滚、俯仰和关节角，
-偏航对准地块 +x。越障回合起身后若偏航超出 `terrain_cross.align_tolerance_deg`（默认 5°），保持起身高度和零前进速度，
-用不超过 1 rad/s 的角速度原地回正。进入容差后执行地形命令，从实际轮位开始统计越障进度，途中不再自动回正。
+偏航对准地块 +x。
+
+普通越障回合在复位后原地调整，命中 recovery 时从起身完成后开始调整。
+前进速度命令保持为零，高度命令直接使用越障目标。偏航超出容差时，以不超过 1 rad/s 的角速度回正。
+实际高度和朝向连续达标后才给前进命令，从此时的轮位开始统计越障进度。途中不再触发调整。
+平地、停车回合和手动控制跳过此阶段。
+
+| `env_cfg.terrain_cross` 参数 | 默认值 | 含义 |
+| --- | --- | --- |
+| `align_tolerance_deg` | 5.0 | 相对 +x 的最大偏航误差（度） |
+| `align_height_tolerance_m` | 0.02 | 最大高度误差（米） |
+| `align_hold_s` | 0.2 | 两项同时达标的连续时间（秒），任一超限重新计时 |
+
 ToF 启用时，只有停车回合按前向射线安装位置、出生高度与 yaw 自动计算出生距离：
 光心在边缘前、假想平地落点在边缘后，两侧保留 `reset.standing_tof_margin_m`（默认 2 cm）。
 默认安装和出生高度下基座距边缘约 0.30–0.35 m，普通越障仍使用 `distance_range_m` 保留助跑距离。
@@ -125,7 +136,7 @@ ToF 启用时，只有停车回合按前向射线安装位置、出生高度与 
 停车回合只使用基础奖励，不计入越障尝试、失败或难度课程；回合日志记录 `terrain_cross/<地形>/parking`。
 课程可通过 `targets.terrain_cross.terrains.<地形名>.reset/commands` 覆盖这些范围，
 均在下次 reset 生效。各地形共享现有 locomotion 基础奖励。
-原地对正期间沿用 locomotion 的奖励和门控。越障行进时使用各地形的 `tracking_gate`，通关后保留至物理 reset。
+起步调整期间沿用 locomotion 的奖励和门控，保留高度跟踪。越障行进时使用各地形的 `tracking_gate`，通关后保留至物理 reset。
 课程可通过 `targets.terrain_cross.terrains.<地形名>.tracking_gate` 局部覆盖，下一控制步生效。
 双轮都越过几何终点加 `finish_distance_m`（默认 0.3 m），在所属地块内连续双轮支撑
 `success_hold_s`（默认 0.2 s），机身无接触且倾角不超过 `max_tilt_deg`（默认 30°）即完成。
@@ -160,8 +171,8 @@ checkpoint 保存各地形奖励权重、当前难度和未满判定窗口的累
 1. env 按当前课程的 reset 范围采样位置、姿态扰动和速度，再按 recovery 概率决定是否使用 JSON 模板。
 2. env 将模板与扰动组合、适配当前地形，校正穿地后写入初始物理状态和传感器状态。
 3. env 清空 jump，调用 `recovery.reset(env, mask)`。
-4. 命中姿态池的环境进入 recovery，覆盖命令为零速度和起身高度；未命中时直接执行平地或地形命令。
-5. 站稳完成的这一步结算 recovery 奖励；平地重新采样命令，越障先对正再执行地形命令，不重置物理状态或策略记忆。
+4. 命中姿态池的环境进入 recovery，覆盖命令为零速度和起身高度；未命中时执行平地命令或进入越障起步调整。
+5. 站稳完成的这一步结算 recovery 奖励；平地重新采样命令，越障先调整高度和朝向再前进，不重置物理状态或策略记忆。
 
 恢复期间允许倾倒与机身接触，恢复超时或求解器错误仍终止回合。
 recovery 的 `config.py` 中，`NGXY_RESET_POSE_FILES` 指定当前模型在 `reset_pos/ngxy_infantry_v1/` 内的姿态清单。
@@ -198,7 +209,7 @@ recovery 的 `config.py` 中，`NGXY_RESET_POSE_FILES` 指定当前模型在 `re
 
 平地的 `jump.request(mask, mode=0)` 只排队，下一次命令重采样时安排在窗口末尾触发。
 平地和越障都可调用 `env.jump.trigger(mask, mode=0)` 立即跳跃，返回实际接收的环境掩码。
-恢复、对正或跳跃中的行忽略请求。越障不触发周期随机跳跃，起跳时机由调用方决定。
+恢复、起步调整或跳跃中的行忽略请求。越障不触发周期随机跳跃，起跳时机由调用方决定。
 eval 的 J 使用 `jump.trigger(mask, mode=0, restart=True)`：每次按下都立即从第 0 步重新输入当前所选模式，
 不受恢复状态、已有跳跃或特殊地形限制；打断恢复，使用当前键盘 locomotion 命令，保留物理状态和策略记忆。
 reset 不触发 jump，并清除待执行的跳跃；准备、恢复或跳跃执行中不接受新的命令采样覆盖。
@@ -251,7 +262,7 @@ jump 权重支持标量或按 `JUMP_20/JUMP_40` 排列的列表。
 缩放沿用旧版：recovery 的成功、速度和失败事件不乘 `dt`；jump 只有 `death` 不乘 `dt`，
 其余项（包括起跳、成功和失败事件）均乘 `dt`，避免迁移后事件奖励放大 100 倍。
 
-所有特殊地形的静止命令统一使用 locomotion 奖励与跟踪门控，不使用各地形的行进权重，
+除起步调整外，特殊地形的静止命令统一使用 locomotion 奖励与跟踪门控，不使用各地形的行进权重，
 也不结算越障附加奖励（包括独立的落地稳定窗口）。公共静止权重位于
 `tasks/terrain_cross/config.py` 的 `TERRAIN_REWARD_OVERRIDES["standing"]`，默认留空：
 未列出的项实时继承 locomotion 当前课程权重；填入同名项即可对所有特殊地形统一覆盖，

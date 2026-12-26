@@ -83,7 +83,10 @@ def get_cfg(*, standing_height_m=0.12, max_height_m=0.29):
         "finish_distance_m": 0.3,  # 双轮越过几何终点后再前进的距离。
         "success_hold_s": 0.2,  # 双轮支撑、无机身接触且正立的连续时间。
         "max_tilt_deg": 30.0,
-        "align_tolerance_deg": 5.0,  # 起身后先原地转向，进入该范围再执行越障命令。
+        # 越障前原地调整，朝向和高度同时满足容差并保持一段时间才起步。
+        "align_tolerance_deg": 5.0,
+        "align_height_tolerance_m": 0.02,
+        "align_hold_s": 0.1,
         "command_ranges": {
             "lin_vel_range": [0.5, 2.5],
             "ang_vel_range": [-0.1, 0.1],
