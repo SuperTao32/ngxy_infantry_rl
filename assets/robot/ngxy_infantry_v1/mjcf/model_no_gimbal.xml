@@ -2,6 +2,13 @@
 <mujoco model="ngxy_infantry_v1">
   <compiler angle="radian" meshdir="../meshes/" />
 
+  <default>
+    <default class="infantry_collision">
+      <geom type="box" rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3"
+        solref="0.005 1" solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01" />
+    </default>
+  </default>
+
   <asset>
     <mesh name="base_link" content_type="model/stl" file="base_link.STL" />
     <mesh name="left_front1_link" content_type="model/stl" file="left_front1_link.STL" />
@@ -31,10 +38,10 @@
       <joint name="root_float" type="free" />
       <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
         rgba="0.752941 0.752941 0.752941 1" mesh="base_link" quat="0.5 -0.5 -0.5 -0.5" />
-      <geom size="0.108369 0.245786 0.15" pos="0.00594508 0 0.075" type="box"
-        rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1"
-        solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01"
-        quat="0.5 -0.5 -0.5 -0.5" />
+      <!-- 前后导轮按收回状态处理，忽略 ToF 示意锥和侧面突出件。保留底部中央支撑。 -->
+      <geom name="base_chassis" class="infantry_collision" pos="0.018 0 0.1" size="0.2 0.15 0.1" />
+      <geom name="base_bottom" class="infantry_collision" pos="0.0065 0 0.026" size="0.2485 0.096 0.028" />
+      <geom name="base_support" class="infantry_collision" pos="0 0 -0.0176" size="0.06 0.098 0.0156" />
       <body name="left_front1_link" pos="0 0.1935 0.13622">
         <inertial pos="0.027626 -0.011351 -0.003419" mass="0.075"
           fullinertia="2.0737e-05 0.000124605 0.000108563 -5.685e-06 1.1038e-05 7.04e-07" />
@@ -42,10 +49,7 @@
           frictionloss="0.972925253" limited="false" />
         <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
           rgba="0.866667 0.909804 1 1" mesh="left_front1_link" quat="0.5 -0.5 -0.5 -0.5" />
-        <geom size="0.0274619 0.0670773 0.016525" pos="0.0396963 -0.014475 -2.08747e-05" type="box"
-          rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1"
-          solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01"
-          quat="0.5 -0.5 -0.5 -0.5" />
+        <geom class="infantry_collision" pos="0.038 -0.0145 -0.0043" size="0.063 0.014 0.018" quat="0.99772274 0 0.0674487539 0" />
         <body name="left_front2_link" pos="0.094281 -0.0075 -0.011668">
           <inertial pos="-0.048341 -0.012085 -0.031194" mass="0.036"
             fullinertia="1.4949e-05 5.3356e-05 3.8794e-05 -6e-09 -2.2296e-05 -1e-08" />
@@ -53,6 +57,7 @@
             armature="0.001" frictionloss="0.01" />
           <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
             rgba="0.866667 0.909804 1 1" mesh="left_front2_link" quat="0.5 -0.5 -0.5 -0.5" />
+          <geom class="infantry_collision" pos="-0.04932 -0.0116 -0.02956" size="0.0665 0.004 0.009" quat="0.963784232 0 -0.266683248 0" />
           <body name="left_front3_link" pos="-0.098644 0.0013 -0.059113">
             <inertial pos="-0.065388 -0.00084 0.056138" mass="0.08"
               fullinertia="0.00013006 0.000269296 0.000141148 -7.9e-08 0.000128111 7.8e-08" />
@@ -60,6 +65,7 @@
               damping="0.01" armature="0.001" frictionloss="0.01" />
             <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
               rgba="0.776471 0.756863 0.737255 1" mesh="left_front3_link" quat="0.5 -0.5 -0.5 -0.5" />
+            <geom class="infantry_collision" pos="-0.064 -0.0045 0.0585" size="0.095 0.012 0.012" quat="0.930507622 0 0.366272529 0" />
             <body name="left_front4_link" pos="-0.12676 0 0.11869">
               <inertial pos="-0.057531 -0.013785 0.000225" mass="0.036"
                 fullinertia="1.632e-06 5.3356e-05 5.2111e-05 0 -1.48e-06 -1.1e-08" />
@@ -67,10 +73,7 @@
                 damping="0.01" armature="0.001" frictionloss="0.01" />
               <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
                 rgba="0.866667 0.909804 1 1" mesh="left_front4_link" quat="0.5 -0.5 -0.5 -0.5" />
-              <geom size="0.0126406 0.0684255 0.004" pos="-0.0574462 -0.0133 -0.00164534" type="box"
-                rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1"
-                solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01"
-                quat="0.5 -0.5 -0.5 -0.5" />
+              <geom class="infantry_collision" pos="-0.05747 -0.0133 -0.00168" size="0.0665 0.004 0.009" quat="0.999892691 0 -0.014649476 0" />
               <site name="left_front4_joint_site" pos="0 0 0" quat="0.5 -0.5 -0.5 -0.5" />
             </body>
             <site name="left_front3_joint_site" pos="0 0 0" quat="0.5 -0.5 -0.5 -0.5" />
@@ -86,10 +89,7 @@
           armature="0.035" frictionloss="0.832181162" limited="true" />
         <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
           rgba="0.866667 0.909804 1 1" mesh="left_rear1_link" quat="0.5 -0.5 -0.5 -0.5" />
-        <geom size="0.0393111 0.135327 0.0135" pos="-0.100123 0.0061965 -0.00436349" type="box"
-          rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1"
-          solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01"
-          quat="0.5 -0.5 -0.5 -0.5" />
+        <geom class="infantry_collision" pos="-0.1 0 -0.001" size="0.132 0.009 0.032" quat="0.999928001 0 0.011999712 0" />
         <body name="left_rear2_link" pos="-0.21 0.022496 0">
           <inertial pos="0.103686 -0.008514 -0.074257" mass="0.372"
             fullinertia="0.001373642 0.003679575 0.002319435 5.49e-06 0.001631836 -3.928e-06" />
@@ -97,10 +97,7 @@
             armature="0.001" frictionloss="0.01" />
           <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="1 1 1 1"
             mesh="left_rear2_link" quat="0.5 -0.5 -0.5 -0.5" />
-          <geom size="0.019597 0.0374179 0.180041" pos="0.0881252 -0.0148064 -0.0692164"
-            quat="0.629696739 0.335829628 -0.324347623 -0.620885736" type="box" rgba="0.9 0.2 0.2 1"
-            contype="0" conaffinity="1" group="3" solref="0.005 1" solimp="0.99 0.999 1e-05"
-            priority="1" condim="3" friction="1 0.01 0.01" />
+          <geom class="infantry_collision" pos="0.094 -0.01 -0.064" size="0.173 0.014 0.025" quat="0.946849494 0 0.321676912 0" />
           <body name="left_wheel_link" pos="0.20565 0.0368 -0.14942">
             <inertial pos="0.00013 -0.020512 -0.000104" mass="0.588"
               fullinertia="0.000468488 0.000752144 0.000468117 1.019e-06 -7.19e-07 -8.05e-07" />
@@ -146,10 +143,7 @@
           frictionloss="1.37232827" limited="false" />
         <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
           rgba="0.866667 0.909804 1 1" mesh="right_front1_link" quat="0.5 -0.5 -0.5 -0.5" />
-        <geom size="0.0274619 0.0670773 0.01325" pos="0.0396963 0.01775 -2.08747e-05" type="box"
-          rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1"
-          solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01"
-          quat="0.5 -0.5 -0.5 -0.5" />
+        <geom class="infantry_collision" pos="0.038 0.016 -0.0043" size="0.063 0.0115 0.018" quat="0.99772274 0 0.0674487539 0" />
         <body name="right_front2_link" pos="0.094281 0.0075 -0.011668">
           <inertial pos="-0.048341 0.012085 -0.031194" mass="0.036"
             fullinertia="1.4949e-05 5.3356e-05 3.8794e-05 6e-09 -2.2296e-05 1e-08" />
@@ -157,6 +151,7 @@
             armature="0.001" frictionloss="0.01" />
           <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
             rgba="0.866667 0.909804 1 1" mesh="right_front2_link" quat="0.5 -0.5 -0.5 -0.5" />
+          <geom class="infantry_collision" pos="-0.04932 0.0116 -0.02956" size="0.0665 0.004 0.009" quat="0.963784232 0 -0.266683248 0" />
           <body name="right_front3_link" pos="-0.098644 -0.0013 -0.059113">
             <inertial pos="-0.065388 0.00084 0.056138" mass="0.08"
               fullinertia="0.00013006 0.000269296 0.000141148 7.9e-08 0.000128111 -7.8e-08" />
@@ -164,6 +159,7 @@
               damping="0.01" armature="0.001" frictionloss="0.01" />
             <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="1 1 1 1"
               mesh="right_front3_link" quat="0.5 -0.5 -0.5 -0.5" />
+            <geom class="infantry_collision" pos="-0.064 0.002 0.0585" size="0.095 0.008 0.012" quat="0.930507622 0 0.366272529 0" />
             <body name="right_front4_link" pos="-0.12676 0.0084 0.11869">
               <inertial pos="-0.057531 0.013785 0.000225" mass="0.036"
                 fullinertia="1.632e-06 5.3356e-05 5.2111e-05 0 -1.48e-06 1.1e-08" />
@@ -171,10 +167,7 @@
                 damping="0.01" armature="0.001" frictionloss="0.01" />
               <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
                 rgba="0.866667 0.909804 1 1" mesh="right_front4_link" quat="0.5 -0.5 -0.5 -0.5" />
-              <geom size="0.0126406 0.0684255 0.004" pos="-0.0574462 0.0049 -0.00164534" type="box"
-                rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1"
-                solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01"
-                quat="0.5 -0.5 -0.5 -0.5" />
+              <geom class="infantry_collision" pos="-0.05747 0.0049 -0.00168" size="0.0665 0.004 0.009" quat="0.999892691 0 -0.014649476 0" />
               <site name="right_front4_joint_site" pos="0 0 0" quat="0.5 -0.5 -0.5 -0.5" />
             </body>
             <site name="right_front3_joint_site" pos="0 0 0" quat="0.5 -0.5 -0.5 -0.5" />
@@ -190,10 +183,7 @@
           armature="0.035" frictionloss="1.59004387" limited="true" />
         <geom type="mesh" contype="0" conaffinity="0" group="1" density="0"
           rgba="0.866667 0.909804 1 1" mesh="right_rear1_link" quat="0.5 -0.5 -0.5 -0.5" />
-        <geom size="0.0392212 0.130858 0.015" pos="-0.0997242 -0.0046965 -0.00417198" type="box"
-          rgba="0.9 0.2 0.2 1" contype="0" conaffinity="1" group="3" solref="0.005 1"
-          solimp="0.99 0.999 1e-05" priority="1" condim="3" friction="1 0.01 0.01"
-          quat="0.5 -0.5 -0.5 -0.5" />
+        <geom class="infantry_collision" pos="-0.1 0 -0.001" size="0.132 0.009 0.032" quat="0.999928001 0 0.011999712 0" />
         <body name="right_rear2_link" pos="-0.21 -0.022496 0">
           <inertial pos="0.103686 0.008514 -0.074257" mass="0.372"
             fullinertia="0.001373642 0.003679575 0.002319435 -5.49e-06 0.001631836 3.928e-06" />
@@ -201,10 +191,7 @@
             armature="0.001" frictionloss="0.01" />
           <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="1 1 1 1"
             mesh="right_rear2_link" quat="0.5 -0.5 -0.5 -0.5" />
-          <geom size="0.0195787 0.0375546 0.180188" pos="0.0880082 0.0148907 -0.0690527"
-            quat="0.617944631 0.326239569 -0.334144571 -0.632502634" type="box" rgba="0.9 0.2 0.2 1"
-            contype="0" conaffinity="1" group="3" solref="0.005 1" solimp="0.99 0.999 1e-05"
-            priority="1" condim="3" friction="1 0.01 0.01" />
+          <geom class="infantry_collision" pos="0.094 0.01 -0.064" size="0.173 0.014 0.025" quat="0.946849494 0 0.321676912 0" />
           <body name="right_wheel_link" pos="0.20565 -0.0368 -0.14942">
             <inertial pos="0.00013 0.020512 -0.000104" mass="0.588"
               fullinertia="0.000468488 0.000752144 0.000468117 -1.019e-06 -7.19e-07 8.05e-07" />
