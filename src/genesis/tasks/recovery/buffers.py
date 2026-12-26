@@ -24,7 +24,7 @@ class RecoveryBuffers:
         self.elapsed_steps[selected] = 0
 
     def enforce_commands(self, commands, mask=None):
-        # 只覆盖恢复中的环境；完成后由 env 重新采样 locomotion 命令。
+        # 只覆盖恢复中的环境；完成后由平地或越障接管。
         selected = self.active if mask is None else mask
         commands[selected, :2] = 0.0
         commands[selected, 2] = self.config["height"]

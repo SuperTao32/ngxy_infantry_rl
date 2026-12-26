@@ -172,7 +172,7 @@ def get_env_cfg() -> dict:
         "termination_if_pitch_greater_than": 60.0,
         "tilt_termination_duration_s": 3.20,
         "base_contact_termination_duration_s": 3.20,
-        # 默认重置范围；可由课程调整。命中 recovery 姿态池时，位置减去其 reference_base_pos 后叠加到快照。
+        # 默认重置范围；可由课程调整。恢复姿态沿用出生点，按参考高度叠加快照高度差。
         # 默认关节姿态双轮触地时基座约 0.078 m，复位只留少量落地行程。
         "standing_height_m": STANDING_HEIGHT_M,
         "base_init_pos_range": [[0.0, 0.0], [0.0, 0.0], [STANDING_HEIGHT_M, STANDING_HEIGHT_M]],
@@ -464,22 +464,12 @@ def get_curriculum_cfg() -> dict:
                 "start_iteration": 10000,
                 "targets": {
                     "tof": {"enabled": USE_TOF},
-                    "recovery": {"probability": 0.20},
-                    "terrain_cross": {
-                        "command_ranges": {
-                            "standing_probability": 0.0,
-                            "lin_vel_range": [0.5, 2.5],
-                            "ang_vel_range": [0.0, 0.0],
-                            "base_height_range": [STANDING_HEIGHT_M, STANDING_HEIGHT_M + 0.06],
-                        },
-                    },
                     "terrain_weights": {
                         "plane": 0.6,
                         "stairs": 0.05,
                         "stairs_up": 0.1,
                         "slope_down": 0.05,
                         "slope_up": 0.1,
-                        "square_wave": 0.0,
                         "platform_ridge_down": 0.1,
                     },
                 },

@@ -2,7 +2,6 @@
 
 from ...terrains.registry import TERRAIN_REGISTRY
 
-# 迁自旧版 multi_terrain；仅保留当前已有同名实现的奖励。
 # stairs_down 对应当前 stairs；未列出的共享项继续继承 locomotion。
 TERRAIN_REWARD_OVERRIDES = {
     "standing": {
@@ -78,12 +77,19 @@ TERRAIN_REWARD_OVERRIDES = {
 }
 
 
-def get_cfg(*, standing_height_m=0.22, max_height_m=0.38):
+def get_cfg(*, standing_height_m=0.12, max_height_m=0.29):
     config = {
         "standing_reward_scales": dict(TERRAIN_REWARD_OVERRIDES["standing"]),
         "finish_distance_m": 0.3,  # 双轮越过几何终点后再前进的距离。
         "success_hold_s": 0.2,  # 双轮支撑、无机身接触且正立的连续时间。
         "max_tilt_deg": 30.0,
+        "align_tolerance_deg": 5.0,  # 起身后先原地转向，进入该范围再执行越障命令。
+        "command_ranges": {
+            "lin_vel_range": [0.5, 2.5],
+            "ang_vel_range": [-0.1, 0.1],
+            "base_height_range": [standing_height_m, standing_height_m + 0.06],
+            "standing_probability": None,  # None 跟随平地课程；越障只在 reset 抽停车回合。
+        },
         "terrains": {
             name: {
                 "reset": {
@@ -92,12 +98,7 @@ def get_cfg(*, standing_height_m=0.22, max_height_m=0.38):
                     "base_height_m": standing_height_m,
                     "standing_tof_margin_m": 0.02,  # 停车出生时，前向 ToF 光心和落点距地形边缘的余量。
                 },
-                "commands": {
-                    "lin_vel_range": [0.5, 2.5],
-                    "ang_vel_range": [-0.1, 0.1],
-                    "base_height_range": [standing_height_m, standing_height_m + 0.06],
-                    "standing_probability": None,  # None 跟随全局课程；特殊地形仅在 reset 抽停车回合。
-                },
+                "commands": {},  # 只写该地形对 command_ranges 的覆盖项。
                 "tracking_gate": {
                     "height_full_error": 0.05,
                     "height_zero_error": 0.10,
@@ -141,7 +142,6 @@ def get_cfg(*, standing_height_m=0.22, max_height_m=0.38):
                 "lin_vel_range": [1.5, 2.5],
                 "ang_vel_range": [0.0, 0.0],
                 "base_height_range": [max_height_m, max_height_m],
-                "standing_probability": None,
             }
         )
     return config

@@ -9,6 +9,8 @@ from .reset_pose import BASE_NAMES, read_reset_pose
 
 class RecoveryResetSampler:
     def __init__(self, env, config):
+        from genesis.utils.geom import quat_to_xyz
+
         self.apply_curriculum({"probability": config.get("probability", 0.0)})
         pool = config["pose_pool"]
         if not pool:
@@ -45,6 +47,7 @@ class RecoveryResetSampler:
             templates.append(values)
         self.templates = env.init_qpos.new_tensor(templates)
         self.pose_names = tuple(entry["name"] for entry in pool)
+        self.roll_pitch = quat_to_xyz(self.templates[:, 3:7], rpy=True, degrees=True)[:, :2]
         self.pose_ids = torch.full((env.num_envs,), -1, dtype=torch.long, device=env.device)
 
     def apply_curriculum(self, values):
@@ -53,26 +56,25 @@ class RecoveryResetSampler:
             raise ValueError("recovery.reset_pos.probability must be in [0, 1]")
         self.probability = probability
 
-    def sample(self, env, env_ids, positions, *, eligible):
-        """每行独立选择快照或默认复位，仅快照行叠加模板位置。"""
+    def sample(self, env, env_ids, positions, rpy):
+        """每行独立选择快照或默认复位，所有快照统一朝向 +x。"""
         count = len(env_ids)
-        nominal_quat = env.init_base_quat.expand(count, -1).clone()
         dof_pos = env.init_dof_pos.expand(count, -1).clone()
         self.pose_ids[env_ids] = -1
         if self.probability == 0.0:
-            return nominal_quat, dof_pos
+            return dof_pos
         selected = torch.rand(count, device=self.templates.device) < self.probability
-        selected &= eligible
         selected_rows = selected.nonzero(as_tuple=False).flatten()
         if not len(selected_rows):
-            return nominal_quat, dof_pos
+            return dof_pos
         indices = torch.randint(len(self.templates), (len(selected_rows),), device=self.templates.device)
         templates = self.templates[indices]
         self.pose_ids[env_ids[selected_rows]] = indices
-        positions[selected_rows] += templates[:, :3] - self.reference_base_pos
-        nominal_quat[selected_rows] = templates[:, 3:7]
+        positions[selected_rows, 2] += templates[:, 2] - self.reference_base_pos[2]
+        rpy[selected_rows, :2] += self.roll_pitch[indices]
+        rpy[selected_rows, 2] = 0.0
         dof_pos[selected_rows] = templates[:, 7:]
-        return nominal_quat, dof_pos
+        return dof_pos
 
     def ensure_clearance(self, env, env_ids, state):
         """扰动可能使快照穿地，按当前模型碰撞包围盒向上修正；最终状态由 env 写回。"""

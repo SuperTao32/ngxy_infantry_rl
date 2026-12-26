@@ -93,29 +93,29 @@ Genesis 训练、评估、悬挂调试与 `tools/sysid/` 的左右腿辨识共�
 包括分配、开始/活动、起点/终点、最远归一化进度、连续支撑、耗时和最终结果。
 同类地形共用复位、命令和奖励配置，各地块保留自己的几何终点；结果同时按地形及“地形＋等级”统计。
 
-只有平地按 recovery 概率选择姿态池，并使用普通命令与 jump。
-特殊地形使用默认关节姿态，roll/pitch 和初速度归零，按各地形的 `reset` 配置出生：
+平地和特殊地形共用 locomotion 课程的 `targets.recovery.probability`。进入越障阶段时沿用上一阶段的概率。
+平地沿用 `targets.command_ranges`。特殊地形在 `targets.terrain_cross` 中配置公共范围和单地形覆盖，例如
 
 ```python
-terrain = configs["env_cfg"]["terrain_cross"]["terrains"]["stairs"]
-terrain["reset"] = {
-    "distance_range_m": [0.8, 1.2],  # 基座到障碍起点沿 x 的距离，m。
-    "yaw_range_deg": [-5.0, 5.0],    # 相对 +x 朝向，度。
-    "base_height_m": 0.11,          # 相对出生点地面的基座高度。
-}
-terrain["commands"] = {
-    "lin_vel_range": [0.5, 1.0],
-    "ang_vel_range": [0.0, 0.0],
-    "base_height_range": [0.11, 0.17],
+"terrain_cross": {
+    "command_ranges": {
+        "lin_vel_range": [0.5, 2.5],
+        "ang_vel_range": [0.0, 0.0],
+        "base_height_range": [0.08, 0.14],
+        "standing_probability": 0.0,
+    },
+    "terrains": {"stairs": {"commands": {"lin_vel_range": [0.5, 1.0]}}},
 }
 ```
 
-出生点 `x = 地块中心 x + 障碍起点 x - 采样距离`，y 位于地块中线；默认姿态叠加采样 yaw。
-这些参数覆盖普通课程的复位扰动；即使 recovery 概率为 1，特殊地形仍保持默认姿态。
-所有特殊地形只在 reset 时采样一次独立命令，整回合跳过周期重采样，优先于普通课程和 jump，
-训练时键盘命令或即时跳跃也不能覆盖；eval 手动控制使用键盘命令，自动控制中按 J 可临时接管 jump，结束后恢复地形命令。成功后仍保持地形命令，直到物理回合结束。
-特殊地形仅在物理 reset 时按 `commands.standing_probability` 抽取停车回合；
-默认 `None` 表示跟随全局 `standing_probability` 课程，也可以为某类地形单独配置概率。
+`terrains.<地形>.commands` 优先于公共范围，上台阶和上行平台凸台默认有独立的速度和高度。
+地形命令只在 reset 时采样一次，起身或显式跳跃结束后继续执行，通关后仍保持到回合结束。
+`standing_probability=None` 跟随平地课程，停车与越障共用该次抽样结果。
+
+特殊地形按 `reset.distance_range_m` 在障碍前的地块中线出生，初速度为零。
+普通复位使用 `reset.base_height_m` 和 `reset.yaw_range_deg`。恢复复位保留快照高度、横滚、俯仰和关节角，
+偏航对准地块 +x。越障回合起身后若偏航超出 `terrain_cross.align_tolerance_deg`（默认 5°），保持起身高度和零前进速度，
+用不超过 1 rad/s 的角速度原地回正。进入容差后执行地形命令，从实际轮位开始统计越障进度，途中不再自动回正。
 ToF 启用时，只有停车回合按前向射线安装位置、出生高度与 yaw 自动计算出生距离：
 光心在边缘前、假想平地落点在边缘后，两侧保留 `reset.standing_tof_margin_m`（默认 2 cm）。
 默认安装和出生高度下基座距边缘约 0.30–0.35 m，普通越障仍使用 `distance_range_m` 保留助跑距离。
@@ -125,10 +125,7 @@ ToF 启用时，只有停车回合按前向射线安装位置、出生高度与 
 停车回合只使用基础奖励，不计入越障尝试、失败或难度课程；回合日志记录 `terrain_cross/<地形>/parking`。
 课程可通过 `targets.terrain_cross.terrains.<地形名>.reset/commands` 覆盖这些范围，
 均在下次 reset 生效。各地形共享现有 locomotion 基础奖励。
-速度跟踪门控由各地形的 `tracking_gate` 独立配置：当前默认高度误差 5 cm 内全开、
-8 cm 时降至保底；倾角 5° 内全开、30° 时降至保底，`floor=0.30`。
-平地仍使用全局 `tracking_gate` 课程，收紧平地容差不会影响特殊地形；
-特殊地形通关后继续使用该地形门控，直到物理 reset。
+原地对正期间沿用 locomotion 的奖励和门控。越障行进时使用各地形的 `tracking_gate`，通关后保留至物理 reset。
 课程可通过 `targets.terrain_cross.terrains.<地形名>.tracking_gate` 局部覆盖，下一控制步生效。
 双轮都越过几何终点加 `finish_distance_m`（默认 0.3 m），在所属地块内连续双轮支撑
 `success_hold_s`（默认 0.2 s），机身无接触且倾角不超过 `max_tilt_deg`（默认 30°）即完成。
@@ -163,31 +160,30 @@ checkpoint 保存各地形奖励权重、当前难度和未满判定窗口的累
 1. env 按当前课程的 reset 范围采样位置、姿态扰动和速度，再按 recovery 概率决定是否使用 JSON 模板。
 2. env 将模板与扰动组合、适配当前地形，校正穿地后写入初始物理状态和传感器状态。
 3. env 清空 jump，调用 `recovery.reset(env, mask)`。
-4. 命中姿态池的环境进入 recovery，覆盖命令为零速度和起身高度；未命中时直接进入 locomotion。
-5. 站稳完成的这一步结算 recovery 奖励；下一步恢复 locomotion 命令，不重置物理状态或策略记忆。
+4. 命中姿态池的环境进入 recovery，覆盖命令为零速度和起身高度；未命中时直接执行平地或地形命令。
+5. 站稳完成的这一步结算 recovery 奖励；平地重新采样命令，越障先对正再执行地形命令，不重置物理状态或策略记忆。
 
 恢复期间允许倾倒与机身接触，恢复超时或求解器错误仍终止回合。
 recovery 的 `config.py` 中，`NGXY_RESET_POSE_FILES` 指定当前模型在 `reset_pos/ngxy_infantry_v1/` 内的姿态清单。
 创建配置时将 JSON 读入 `recovery.reset_pos.pose_pool`，存档后 reset 只采样数值模板，
 不再读取文件。每个待 reset 的环境独立进行概率采样，命中后再从池中均匀选取模板。
-未命中时使用 env 默认朝向、关节位置及原始 `reset_ranges`，采样编号为 `-1`，也不进行快照穿地校正。
+未命中时使用默认关节位置和所在地形的普通复位配置，采样编号为 `-1`，也不进行快照穿地校正。
 只更新本次 reset 环境的采样编号。
 
 `recovery.reset_pos.probability` 默认 `0`，课程通过 `targets.recovery.probability` 调整。
-`0` 全部默认复位并直接进入 locomotion，`1` 全部从姿态池复位并执行恢复。
+`0` 全部默认复位并直接执行平地或地形命令，`1` 全部从姿态池复位并执行恢复。
 
-命中姿态池时，模板与 `reset_ranges` 按以下规则组合：
+平地与越障共用以下恢复复位规则。
 
 | 数据 | 组合规则 |
 | --- | --- |
-| base 位置 | `JSON 位置 + base_init_pos_range 采样值 - reference_base_pos`，再叠加地形中心/高度 |
-| base 朝向 | JSON 四元数上叠加 `base_init_rpy_offset_range_deg` 的局部旋转 |
-| base 速度 | 从 `base_init_lin_vel_range` / `base_init_ang_vel_range` 采样 |
+| base 位置 | 沿用出生点 x、y，高度叠加 `JSON z - reference_base_pos[2]` |
+| base 朝向 | 保留快照横滚和俯仰并叠加复位扰动，偏航统一为 0° |
+| base 速度 | 平地从 `base_init_lin_vel_range` / `base_init_ang_vel_range` 采样，特殊地形为零 |
 | 关节位置 | 完整还原 JSON 中的电机、被动关节、轮子和弹簧位置 |
 
-当前模型使用 `reference_base_pos=[0, 0, 0.11]`。范围 `[0.11, 0.11]` 保留 JSON 高度，
-范围 `[0.11, 0.13]` 在 JSON 高度上增加 `0~0.02 m`。
-姿态范围全零时保留 JSON 朝向。位置和姿态扰动后如碰撞体穿地，只向上修正高度，
+当前模型使用 `reference_base_pos=[0, 0, 0.08]`，范围 `[0.08, 0.08]` 保留 JSON 高度。
+位置和姿态扰动后如碰撞体穿地，只向上修正高度，
 `clearance_m=None` 可关闭此校正。
 
 课程切换后，下次 reset 自动使用最新概率和范围。概率为 0 或将 `reset_pos` 设为 `None` 时，
@@ -195,13 +191,14 @@ recovery 的 `config.py` 中，`NGXY_RESET_POSE_FILES` 指定当前模型在 `re
 
 ### Jump 命令输入
 
-1. env 在控制步内判断命令重采样时间，先采样新的 locomotion 命令。
+1. 平地按重采样周期采样新的 locomotion 命令。
 2. `jump.on_resample` 消费请求或按概率选择 jump 和模式，无角速度门控。命中后保持本次采样的 `vx`，将 yaw 设为 0、高度设为 `jump_height_reference.min_distance_m`；未命中时直接使用新命令。
 3. 在当前 8 s 命令窗口末尾留出完整 jump 周期：默认先直行 6.9 s，最后 1.1 s 执行 jump。recovery 完成后的重采样也对齐下一固定采样边界，剩余时间不足时下一控制步开始输入。准备阶段 jump 模式与相位为零，使用 locomotion 奖励。
 4. 到时才输入模式 one-hot、相位编码与高度轨迹，保持准备阶段的 `vx` 和零 yaw；模式输入分别持续 0.6/0.8 s，jump 周期结束后恢复直行命令，并在采样边界正常重采样。
 
-`jump.request(mask, mode=0)` 只排队，下一次命令重采样时安排在窗口末尾触发。
-`jump.trigger(mask, mode=0)` 立即开始跳跃并缓存当前 locomotion 命令，恢复或跳跃中的行忽略请求。
+平地的 `jump.request(mask, mode=0)` 只排队，下一次命令重采样时安排在窗口末尾触发。
+平地和越障都可调用 `env.jump.trigger(mask, mode=0)` 立即跳跃，返回实际接收的环境掩码。
+恢复、对正或跳跃中的行忽略请求。越障不触发周期随机跳跃，起跳时机由调用方决定。
 eval 的 J 使用 `jump.trigger(mask, mode=0, restart=True)`：每次按下都立即从第 0 步重新输入当前所选模式，
 不受恢复状态、已有跳跃或特殊地形限制；打断恢复，使用当前键盘 locomotion 命令，保留物理状态和策略记忆。
 reset 不触发 jump，并清除待执行的跳跃；准备、恢复或跳跃执行中不接受新的命令采样覆盖。
@@ -342,10 +339,10 @@ TensorBoard 的 `terrain_cross/<地形>/...` 记录该地形所有难度的汇�
 
 | PPO 轮数 | plane | stairs | stairs_up | slope_up | slope_down | square_wave | platform_ridge_down | platform_ridge_up |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0～6999 | 100% | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| 7000～7499 | 60% | 10% | 0 | 10% | 10% | 10% | 0 | 0 |
-| 7500～7999 | 60% | 5% | 10% | 10% | 5% | 0 | 10% | 0 |
-| 8000 起 | 55% | 5% | 10% | 10% | 5% | 0 | 10% | 5% |
+| 0～9999 | 100% | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 10000 起 | 60% | 5% | 10% | 10% | 5% | 0 | 10% | 0 |
+
+`config.py` 的 `USE_TOF` 默认关闭。开启后从建场起预留观测通道，越障阶段开始输入测距。
 
 ```python
 "targets": {
@@ -397,9 +394,9 @@ python -m src.genesis.eval --exp-name wheel_leg_infantry
 eval 的可视化窗口支持方向键控制速度/转向、PgUp/PgDn 调整高度、Space 停止，
 `1/2` 选择 `JUMP_20/JUMP_40`（默认 20 cm），`J` 立即跳跃。
 跳跃期间保留起跳时的前向速度，结束后恢复键盘命令；恢复或跳跃期间重复按 `J` 不排队。
-平地的 `R` 从 checkpoint 保存的姿态池随机复位并执行 recovery，`Backspace` 跳过姿态池使用普通复位，
+`R` 从 checkpoint 保存的姿态池随机复位并执行 recovery，`Backspace` 跳过姿态池使用普通复位，
 两者均清空策略记忆，且不会修改后续自动复位的课程概率。未配置姿态池时 `R` 输出提示。
-完成起身后自动回到 locomotion；特殊地形两种复位都使用其默认姿态和出生配置。`Enter` 重新聚焦机器人。
+完成起身后回到当前地形的命令。`Enter` 重新聚焦机器人。
 
 当前框架标记为 `ngxy_infantry_v1`，checkpoint 的环境状态保存在 `infos.infantry_env`。
 评估、续训和 ONNX 导出读取 checkpoint 同目录的 `cfgs.pkl`。

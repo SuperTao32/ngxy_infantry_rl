@@ -56,8 +56,7 @@ class Jump:
             env.recovery.buffers.reset(mask, active=False)
             self._start(env, mask, self.buffers.pending_mode[mask].clone(), env.commands[mask, 0].clone())
             return mask
-        terrain_available = ~env.terrain_cross.assigned | getattr(env, "manual_control", False)
-        selected = mask & ~env.recovery.buffers.active & ~self.buffers.active & terrain_available
+        selected = mask & ~env.recovery.buffers.active & ~env.terrain_cross.aligning & ~self.buffers.active
         self.request(selected, mode)
         self._start(env, selected, self.buffers.pending_mode[selected].clone(), env.commands[selected, 0].clone())
         return selected

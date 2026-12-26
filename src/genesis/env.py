@@ -636,7 +636,6 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
 
         ########### 重采样指令 ###########
         self.jump.apply_commands(self.commands)
-        self.terrain_cross.apply_commands(self.commands)
         resample_commands = (self.episode_length_buf % self.resample_step == 0) | self.recovery.buffers.just_completed
         self._resample_commands(resample_commands & ~self.reset_buf)
 
@@ -818,6 +817,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.tof_observation_enabled = enabled
 
     def _apply_terrain_cross_curriculum(self, values):
+        self.env_cfg["terrain_cross"].setdefault("command_ranges", {}).update(deepcopy(values.get("command_ranges", {})))
         self.env_cfg["terrain_cross"].setdefault("standing_reward_scales", {}).update(
             deepcopy(values.get("standing_reward_scales", {})),
         )

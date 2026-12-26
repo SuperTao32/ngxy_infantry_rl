@@ -27,11 +27,11 @@ class Recovery:
             self.reset_sampler.apply_curriculum(values)
             self.config["reset_pos"]["probability"] = self.reset_sampler.probability
 
-    def sample_reset_pose(self, env, env_ids, positions, *, eligible):
-        """只对 eligible 平地环境按概率使用快照，其余保持默认模板。"""
+    def sample_reset_pose(self, env, env_ids, positions, rpy):
+        """平地与特殊地形共用同一次恢复抽样。"""
         if self.reset_sampler is not None:
-            return self.reset_sampler.sample(env, env_ids, positions, eligible=eligible)
-        return env.init_base_quat.expand(len(env_ids), -1), env.init_dof_pos.expand(len(env_ids), -1)
+            return self.reset_sampler.sample(env, env_ids, positions, rpy)
+        return env.init_dof_pos.expand(len(env_ids), -1)
 
     def ensure_reset_clearance(self, env, env_ids, state):
         if self.reset_sampler is not None:

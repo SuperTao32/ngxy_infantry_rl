@@ -3,7 +3,7 @@
 import math
 import genesis as gs
 import torch
-from genesis.utils.geom import inv_quat, transform_by_quat, transform_quat_by_quat, xyz_to_quat
+from genesis.utils.geom import inv_quat, transform_by_quat, xyz_to_quat
 
 from .utils.tensor_utils import as_range_tensors, sample_uniform
 from .utils.tracking_gate import merge_tracking_gate_config, smooth_gate
@@ -19,10 +19,6 @@ class EnvironmentConfiguration:
             (num_resets,),
         )
         terrain_centers, terrain_tile_index = self.terrain.sample_spawn_tiles(env_ids)
-        nominal_quat, reset_dof_pos = self.recovery.sample_reset_pose(
-            self, env_ids, reset_base_pos,
-            eligible=~self.terrain_cross.special_tiles(terrain_tile_index) | getattr(self, "manual_control", False),
-        )
         rpy_offset_deg = sample_uniform(
             self.base_init_rpy_lower,
             self.base_init_rpy_upper,
@@ -38,16 +34,16 @@ class EnvironmentConfiguration:
             self.base_init_ang_vel_upper,
             (num_resets,),
         )
-        # 特殊地形使用默认关节姿态，并覆盖全局课程的位置、姿态扰动和初速度。
+        # 先确定地形出生点，再叠加恢复姿态，避免覆盖快照高度。
         self.terrain_cross.adjust_reset(
             reset_base_pos, rpy_offset_deg, reset_base_lin_vel, reset_base_ang_vel, terrain_tile_index, env_ids,
         )
+        reset_dof_pos = self.recovery.sample_reset_pose(self, env_ids, reset_base_pos, rpy_offset_deg)
         reset_base_pos[:, :2] += terrain_centers
         self.terrain.adjust_spawn(reset_base_pos, rpy_offset_deg, terrain_tile_index)
         terrain_height = self.terrain.height_at(reset_base_pos[:, :2])
         reset_base_pos[:, 2] += terrain_height
-        quat_offset = xyz_to_quat(rpy_offset_deg, rpy=True, degrees=True)
-        reset_base_quat = transform_quat_by_quat(quat_offset, nominal_quat)
+        reset_base_quat = xyz_to_quat(rpy_offset_deg, rpy=True, degrees=True)
         reset_projected_gravity = transform_by_quat(
             self.global_gravity_dir.expand(num_resets, -1),
             inv_quat(reset_base_quat),

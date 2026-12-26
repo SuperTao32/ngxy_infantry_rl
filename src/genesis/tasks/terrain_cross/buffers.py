@@ -130,9 +130,8 @@ class TerrainCrossBuffers:
         yaw = torch.deg2rad(env.base_euler[mask, 2])
         self.path_forward_xy[mask] = torch.stack((yaw.cos(), yaw.sin()), dim=-1)
 
-    def update(self, env, rear_x, in_lane):
-        # 特殊地形从默认姿态起步；出生在终点之后的行不算一次有效越障。
-        self.started_event.copy_(self.assigned & ~self.started & ~env.reset_buf & (rear_x < self.goal_x))
+    def update(self, env, rear_x, in_lane, can_start):
+        self.started_event.copy_(self.assigned & ~self.started & can_start & (rear_x < self.goal_x))
         self.started.logical_or_(self.started_event)
         self.active.logical_or_(self.started_event)
         self.start_x.copy_(torch.where(self.started_event, rear_x, self.start_x))

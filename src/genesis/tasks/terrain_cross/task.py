@@ -32,6 +32,9 @@ class TerrainCross:
                 or not math.isfinite(self.config["finish_distance_m"]) or self.config["finish_distance_m"] < 0
                 or not 0 < self.config["max_tilt_deg"] < 90):
             errors.append("success_hold_s/finish_distance_m must be finite and non-negative; max_tilt_deg must be in (0, 90)")
+        self.align_tolerance_deg = float(self.config.get("align_tolerance_deg", 5.0))
+        if not 0 < self.align_tolerance_deg <= 180:
+            errors.append("align_tolerance_deg must be in (0, 180]")
         if errors:
             raise ValueError("Invalid terrain_cross config:\n- " + "\n- ".join(errors))
         self._tile_goals = env.commands.new_tensor(goals)
@@ -60,15 +63,13 @@ class TerrainCross:
         self.reset_sampler = TerrainResetSampler(env, self.config["terrains"], self.names, self._tile_groups)
         self.commands = torch.zeros_like(env.commands)
         self.parking = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        self.aligning = torch.zeros_like(self.parking)
         self.command_limits = {name: self._command_limits(name) for name in self.names}
         self._configure_tracking_gate()
 
     @property
     def assigned(self):
         return self.terrain_ids >= 0
-
-    def special_tiles(self, tiles):
-        return self._tile_groups[tiles] >= 0
 
     def prepare_reset(self, env_ids, tiles):
         """先确定停车回合，出生位置和后续命令使用同一次抽样。"""
@@ -78,7 +79,7 @@ class TerrainCross:
         groups = self._tile_groups[tiles]
         for index, name in enumerate(self.names):
             ids = env_ids[groups == index]
-            probability = self.config["terrains"][name]["commands"]["standing_probability"]
+            _, _, probability = self.command_limits[name]
             if probability is None:
                 probability = self.env.command_cfg["standing_probability"]
             if ids.numel() and probability > 0.0:
@@ -99,38 +100,49 @@ class TerrainCross:
         if not self.names:
             return defaults
         parameters = self._tracking_gate_table[self.terrain_ids.clamp_min(0)]
-        assigned = self.assigned & ~self.env._standing_command_mask()
+        assigned = self.assigned & ~self.aligning & ~self.env._standing_command_mask()
         return {key: torch.where(assigned, parameters[:, index], defaults[key])
                 for index, key in enumerate(DEFAULT_TRACKING_GATE_CFG)}
 
     def _command_limits(self, name):
-        config = self.config["terrains"][name]["commands"]
+        config = {**self.config.get("command_ranges", {}), **self.config["terrains"][name]["commands"]}
         probability = config["standing_probability"]
         if probability is not None and not 0.0 <= float(probability) <= 1.0:
             raise ValueError(f"terrain_cross.{name}.commands.standing_probability must be in [0, 1] or None")
-        return as_range_tensors(
+        lower, upper = as_range_tensors(
             [config[key] for key in ("lin_vel_range", "ang_vel_range", "base_height_range")],
             3, f"terrain_cross.{name}.commands", device=self.env.device, dtype=self.env.commands.dtype,
         )
+        return lower, upper, probability
 
     def apply_commands(self, commands):
-        if getattr(self.env, "manual_control", False):
+        env = self.env
+        if not self.names or getattr(env, "manual_control", False):
             return
-        selected = self.assigned
-        if self.env.evaluation:
-            selected = selected & ~self.env.jump.buffers.active
-        commands[selected] = self.commands[selected]
+        # 仅在起身完成时进入对正阶段，越障途中不再接管转向。
+        yaw = env.base_euler[:, 2]
+        available = self.assigned & ~env.jump.buffers.active & ~env.recovery.buffers.active
+        self.aligning |= env.recovery.buffers.just_completed & ~self.parking
+        self.aligning &= available & (yaw.abs() > self.align_tolerance_deg)
+        drive = available & ~self.aligning
+        commands[drive] = self.commands[drive]
+        # 对正时保持起身高度，按偏航误差给出反向角速度，限幅 1 rad/s。
+        turn_rate = (-3.0 * torch.deg2rad(yaw)).clamp(-1.0, 1.0)
+        commands[:, 0].masked_fill_(self.aligning, 0.0)
+        commands[:, 1] = torch.where(self.aligning, turn_rate, commands[:, 1])
 
     def reset(self, env, mask):
         self.terrain_ids[mask] = self._tile_groups[env.terrain_tile_index[mask]]
         self.commands[mask] = 0.0
+        self.aligning[mask] = False
         goals = self._tile_goals[env.terrain_tile_index]
         for index, name in enumerate(self.names):
             selected = mask & (self.terrain_ids == index)
             count = int(selected.sum())
             if count:
                 # 特殊地形命令仅在 reset 采样，普通越障和停车均持有整回合。
-                self.commands[selected] = sample_uniform(*self.command_limits[name], (count,))
+                lower, upper, _ = self.command_limits[name]
+                self.commands[selected] = sample_uniform(lower, upper, (count,))
                 self.commands[selected & self.parking, :2] = 0.0
             # 停车回合不发越障事件、不记录越障失败，也不推进地形难度。
             self.buffers[name].reset(env, mask, (self.terrain_ids == index) & ~self.parking, goals)
@@ -144,8 +156,9 @@ class TerrainCross:
         half_y = env.terrain.tile_size[1] / 2 - (env.terrain.config["boundary_margin"] or 0.0)
         in_lane = ((wheels[..., 1] - env.terrain_spawn_centers[:, 1:2]).abs() < half_y).all(dim=1)
         in_lane &= ~env.terrain.out_of_bounds(env.base_pos[:, :2], env.terrain_spawn_centers)
+        can_start = ~env.reset_buf & ~env.recovery.buffers.was_active & ~self.aligning
         for name, buffers in self.buffers.items():
-            buffers.update(env, rear_x, in_lane)
+            buffers.update(env, rear_x, in_lane, can_start)
             if buffers.retraction is not None:
                 buffers.retraction.update(env, buffers, in_lane)
             if buffers.wheel_airborne is not None:
@@ -163,11 +176,12 @@ class TerrainCross:
         """行进按地形覆盖，静止使用统一覆盖；未配置项实时继承 locomotion。"""
         overrides = {}
         standing = self.env._standing_command_mask()
+        moving = ~standing & ~self.aligning
         for index, name in enumerate(self.names):
             terrain_scales = self.rewards[name].scales
             for key in terrain_scales.keys() & scales.keys():
                 overrides[key] = torch.where(
-                    (self.terrain_ids == index) & ~standing, terrain_scales[key], overrides.get(key, scales[key]),
+                    (self.terrain_ids == index) & moving, terrain_scales[key], overrides.get(key, scales[key]),
                 )
         standing_scales = self.config["standing_reward_scales"]
         for key in standing_scales.keys() & scales.keys():
@@ -203,6 +217,7 @@ class TerrainCross:
         return result
 
     def apply_curriculum(self, values):
+        self.config.setdefault("command_ranges", {}).update(deepcopy(values.get("command_ranges", {})))
         standing_scales = migrate_reward_scales(values.get("standing_reward_scales", {}))
         self.config["standing_reward_scales"].update(deepcopy(standing_scales))
         for name, options in values.get("terrains", {}).items():
@@ -214,12 +229,12 @@ class TerrainCross:
                 self.rewards[name].set_scales(options["reward_scales"])
             if "reset" in options:
                 self.reset_sampler.configure(name, self.config["terrains"][name]["reset"])
-            if "commands" in options:
-                self.command_limits[name] = self._command_limits(name)
             if "landing_stability" in options and self.buffers[name].landing is not None:
                 self.buffers[name].landing.configure(self.config["terrains"][name]["landing_stability"])
             if "wheel_wall_force" in options:
                 self.rewards[name].configure_wheel_wall_force(self.config["terrains"][name]["wheel_wall_force"])
+        if "command_ranges" in values or any("commands" in options for options in values.get("terrains", {}).values()):
+            self.command_limits = {name: self._command_limits(name) for name in self.names}
         if any("tracking_gate" in options for options in values.get("terrains", {}).values()):
             self._configure_tracking_gate()
 
