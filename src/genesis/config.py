@@ -272,7 +272,7 @@ def get_reward_cfg() -> dict:
             "leg_symmetry": -5.0,
             "leg_symmetry_bonus": 1.0,
             "base_height": -10.0,
-            "height_gate": 3.0,
+            "height_gate": 4.0,
             "joint_vel": -0.01,
             "dof_acc": -1.0e-6,
             "ang_vel_xy": -0.05,
@@ -282,7 +282,7 @@ def get_reward_cfg() -> dict:
             "wheel_action_rate": -1.2,
             "leg_action_rate": -0.3,
             "wheel_action_acc": -1.0,
-            "leg_action_acc": -0.1,
+            "leg_action_acc": -0.3,
             "wheel_airborne": -10.0,
             "airborne_wheel_vel": -0.01,
             "base_contact": -10.0,
@@ -369,7 +369,7 @@ def get_curriculum_cfg() -> dict:
                     "command_ranges": {
                         "standing_probability": 0.25,
                         "lin_vel_range": [-3.2, 3.2],
-                        "ang_vel_range": [-5.0, 5.0],
+                        "ang_vel_range": [-3.0, 3.0],
                         "base_height_range": [MIN_BASE_HEIGHT_M, MAX_BASE_HEIGHT_M],
                     },
                     "tracking_gate": {
@@ -381,7 +381,7 @@ def get_curriculum_cfg() -> dict:
                         "standing_drift": -3.0,
                         "tracking_lin_vel": -5.0,
                         "tracking_ang_vel": -5.0,
-                        "gated_tracking_lin_vel": 2.0,
+                        "gated_tracking_lin_vel": 3.0,
                         "gated_tracking_ang_vel": 5.0,
                     },
                     "domain_rand": {
@@ -429,7 +429,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "rand1",
-                "start_iteration": 4500,
+                "start_iteration": 3500,
                 "targets": {
                     "recovery": {"probability": 0.30},
                     "tracking_gate": {
@@ -454,6 +454,32 @@ def get_curriculum_cfg() -> dict:
                 },
             },
             {
+                "name": "rand2",
+                "start_iteration": 4500,
+                "targets": {
+                    "recovery": {"probability": 0.30},
+                    "tracking_gate": {
+                        "height_full_error": 0.01,
+                        "height_zero_error": 0.03,
+                        "attitude_full_angle_deg": 0.5,
+                        "attitude_zero_angle_deg": 2.0,
+                        "floor": 0.05,
+                    },
+                    "reward_scales": {
+                        "standing_drift": -10.0,
+                    },
+                    "domain_rand": {
+                        "strength": 0.6,
+                    },
+                    "sensor_noise": {
+                        "strength": 0.6,
+                    },
+                    "wheel_slip": {
+                        "strength": 0.6,
+                    },
+                },
+            },
+            {
                 "name": "terrain_cross",
                 "start_iteration": 6000,
                 "targets": {
@@ -467,13 +493,13 @@ def get_curriculum_cfg() -> dict:
                         "platform_ridge_down": 0.1,
                     },
                     "domain_rand": {
-                        "strength": 0.5,
+                        "strength": 0.8,
                     },
                     "sensor_noise": {
-                        "strength": 0.5,
+                        "strength": 0.8,
                     },
                     "wheel_slip": {
-                        "strength": 0.5,
+                        "strength": 0.8,
                     },
                 },
             },
@@ -489,13 +515,13 @@ def get_curriculum_cfg() -> dict:
                 "start_iteration": 10000,
                 "targets": {
                     # 继承普通越障权重与平地跳跃概率，单独分配两种跳台。
-                    "terrain_weights": {"plane": 0.4, "jump_step_20": 0.1, "jump_step_40": 0.1},
                     "terrain_weights": {
                         "plane": 0.55,
                         "stairs": 0.05,
-                        "stairs_up": 0.1,
-                        "slope_down": 0.05,
+                        "stairs_up": 0.05,
                         "slope_up": 0.05,
+                        "slope_down": 0.05,
+                        "platform_ridge_up": 0.05,
                         "platform_ridge_down": 0.1,
                         "jump_step_20": 0.05,
                         "jump_step_40": 0.05,

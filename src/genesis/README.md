@@ -124,7 +124,9 @@ Genesis 训练、评估、悬挂调试与 `tools/sysid/` 的左右腿辨识共�
 }
 ```
 
-`terrains.<地形>.commands` 优先于公共范围，上台阶和上行平台凸台默认有独立的速度和高度。
+`terrains.<地形>.commands` 优先于公共范围。上台阶（`stairs_up`）和上行平台凸台（`platform_ridge_up`）
+默认各有 25% 的回合在最高目标高度原地站立，可分别通过 `commands.standing_probability` 调整。
+其他越障地形默认不抽取停车回合。
 地形命令只在 reset 时采样一次，起步调整和显式跳跃都沿用这组目标，通关后仍保持到回合结束。
 `standing_probability=None` 跟随平地课程，停车与越障共用该次抽样结果。
 

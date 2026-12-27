@@ -83,7 +83,7 @@ def get_cfg(*, standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT
         "step_landing_depth_m": 0.30,  # 首次触地时过沿 30 cm 得满分。
         "finish_distance_m": 0.3,  # 双轮越过几何终点后再前进的距离。
         "success_hold_s": 0.2,  # 双轮支撑、无机身接触且正立的连续时间。
-        "max_tilt_deg": 30.0,
+        "max_tilt_deg": 30.0,   
         # 越障前原地调整，朝向和高度同时满足容差并保持一段时间才起步。
         "align_tolerance_deg": 8.0,
         "align_height_tolerance_m": 0.03,
@@ -141,7 +141,7 @@ def get_cfg(*, standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT
         "surface_tolerance_m": 0.01,  # 接触点距入口立面及高度范围的容差。
     }
 
-    # 从对齐起就使用对应的伸腿起始高度，助跑途中不再切换高度。
+    # 从对齐起就使用对应的伸腿起始高度
     approach = get_height_profile(standing_height_m=standing_height_m)["approach_height_m"]
     for name, mode, minimum_speed in zip(JUMP_STEPS, MODE_NAMES, (0.8, 1.5), strict=True):
         height = approach[mode]
@@ -165,6 +165,7 @@ def get_cfg(*, standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT
                 "lin_vel_range": [1.5, 2.5],
                 "ang_vel_range": [0.0, 0.0],
                 "base_height_range": [max_height_m, max_height_m],
+                "standing_probability": 0.25,  # 保持最高目标高度，抽到停车时整回合不给前进指令。
             }
         )
     return config
