@@ -9,6 +9,7 @@ from .buffers import TerrainCrossBuffers
 from .metrics import TerrainCrossMetrics
 from .rewards import TerrainCrossRewards
 from .reset_sampling import TerrainResetSampler
+from .stairs_up import StairsUpApproach
 from .step_jump import StepJump
 from ...terrains.registry import JUMP_STEPS
 from ...reward_buffer import RewardBuffer, migrate_reward_scales
@@ -53,6 +54,7 @@ class TerrainCross:
                 env, self.config,
                 landing_config=self.config["terrains"][name].get("landing_stability") if name == "stairs" else None,
                 stairs_up_retraction=name in ("stairs_up", "platform_ridge_up"),
+                traversal_config=self.config["terrains"][name].get("traversal") if name == "stairs_up" else None,
                 stairs_up_airborne=name in ("stairs_up", "platform_ridge_up"),
                 ridge_down=name == "platform_ridge_down",
             )
@@ -89,6 +91,11 @@ class TerrainCross:
             self.config.get("align_reward_scales", {}), event_rewards={"align_success", "align_timeout"},
         )
         self.command_limits = {name: self._command_limits(name) for name in self.names}
+        self.stairs_up_approach = None
+        if "stairs_up" in self.names and not getattr(env, "manual_control", False):
+            approach = self.config["terrains"]["stairs_up"].get("approach")
+            if approach is not None:
+                self.stairs_up_approach = StairsUpApproach(env, approach)
         self.step_jump = StepJump(env, self.config) if set(self.names).intersection(JUMP_STEPS) else None
         self._configure_tracking_gate()
 
@@ -163,6 +170,8 @@ class TerrainCross:
         turn_rate.masked_fill_(yaw.abs() <= self.align_tolerance_deg, 0.0)
         commands[:, 0].masked_fill_(adjusting, 0.0)
         commands[:, 1] = torch.where(adjusting, turn_rate, commands[:, 1])
+        if self.stairs_up_approach is not None:
+            self.stairs_up_approach.apply_commands(commands, self.buffers["stairs_up"], available & ~self.aligning)
         if self.step_jump is not None:
             self.step_jump.approach(env, self, available)
 
@@ -186,6 +195,8 @@ class TerrainCross:
             # 停车回合不发越障事件、不记录越障失败，也不推进地形难度。
             self.buffers[name].reset(env, mask, (self.terrain_ids == index) & ~self.parking, goals)
             self.rewards[name].reset(mask)
+        if self.stairs_up_approach is not None:
+            self.stairs_up_approach.reset(mask, self.buffers["stairs_up"].assigned)
         if self.step_jump is not None:
             self.step_jump.reset(env, self, mask)
 
@@ -230,6 +241,8 @@ class TerrainCross:
         if self.step_jump is not None:
             self.step_jump.update(env, self, rear_x, in_lane, wheels, contacts)
         can_start = available & ~env.reset_buf & ~self.aligning
+        if self.stairs_up_approach is not None:
+            can_start = self.stairs_up_approach.update(can_start)
         for index, name in enumerate(self.names):
             buffers = self.buffers[name]
             buffers.update(env, rear_x, in_lane, can_start, aligning,
@@ -237,7 +250,7 @@ class TerrainCross:
             if buffers.ridge_down is not None:
                 buffers.ridge_down.update(env, buffers, wheels, in_lane)
             if buffers.retraction is not None:
-                buffers.retraction.update(env, buffers, in_lane)
+                buffers.retraction.update(env, buffers, in_lane, wheels)
             if buffers.wheel_airborne is not None:
                 buffers.wheel_airborne.update(env, buffers, in_lane, self.rewards[name].stairs_up_wheels_airborne())
             if buffers.landing is not None:
@@ -304,6 +317,10 @@ class TerrainCross:
             result.update(self.rewards[name].metrics(selected, prefix))
             result[f"{prefix}/progress"] = buffers.max_progress[selected].clone()
             result[f"{prefix}/duration_s"] = buffers.elapsed_steps[selected].clone() * self.env.dt
+            if name == "stairs_up" and self.stairs_up_approach is not None:
+                approach = self.stairs_up_approach
+                result[f"{prefix}/wait_s"] = approach.wait_steps[selected] * self.env.dt
+                result[f"{prefix}/increment_interval_s"] = approach.interval_steps[selected] * self.env.dt
             if name in JUMP_STEPS:
                 step = self.step_jump
                 launched = selected & (step.actual_distance > 0)
@@ -326,6 +343,10 @@ class TerrainCross:
                 self.rewards[name].set_scales(options["reward_scales"])
             if "reset" in options:
                 self.reset_sampler.configure(name, self.config["terrains"][name]["reset"])
+            if name == "stairs_up" and "approach" in options and self.stairs_up_approach is not None:
+                self.stairs_up_approach.configure(self.config["terrains"][name]["approach"])
+            if name == "stairs_up" and "traversal" in options:
+                self.buffers[name].retraction.edge.configure(self.config["terrains"][name]["traversal"])
             if "landing_stability" in options and self.buffers[name].landing is not None:
                 self.buffers[name].landing.configure(self.config["terrains"][name]["landing_stability"])
             if "wheel_wall_force" in options:

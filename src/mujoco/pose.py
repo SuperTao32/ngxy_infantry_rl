@@ -47,7 +47,7 @@ class MujocoProbePose:
         else:
             pose = read_reset_pose(template)
             qpos[env.base_qpos] = [pose[name] for name in BASE_NAMES]
-            if env.scene == "rmuc2027":
+            if env.scene in ("rmuc2027", "stairs_up"):
                 xy = slice(env.base_qpos.start, env.base_qpos.start + 2)
                 qpos[xy] = env.model.qpos0[xy]
             for name, coord in self.coordinates.items():

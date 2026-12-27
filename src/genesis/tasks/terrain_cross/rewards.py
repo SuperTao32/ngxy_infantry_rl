@@ -18,6 +18,7 @@ class TerrainCrossRewards(RewardBuffer):
             scales, event_rewards={
                 "step_edge_clearance", "step_landing_depth", "step_wall_collision",
                 "progress", "success", "failure", "stairs_up_leg_retraction", "stairs_up_wheel_airborne",
+                "stairs_up_leg_backswing", "stairs_up_edge_clearance",
                 "stairs_up_wheel_support", "platform_ridge_up_wheel_support",
                 "platform_ridge_up_leg_retraction", "platform_ridge_up_wheel_airborne",
                 "platform_ridge_down_crest", "platform_ridge_down_platform_landing", "platform_ridge_down_ground_landing",
@@ -157,6 +158,12 @@ class TerrainCrossRewards(RewardBuffer):
     def _reward_stairs_up_leg_retraction(self):
         """缩腿新纪录的增量，单位 m；事件奖励不乘 dt，伸缩或退回台阶不重新计奖。"""
         return self.buffers.retraction.delta
+
+    def _reward_stairs_up_leg_backswing(self):
+        return self.buffers.retraction.edge.swing_delta
+
+    def _reward_stairs_up_edge_clearance(self):
+        return self.buffers.retraction.edge.clearance
 
     def _reward_platform_ridge_down_crest(self):
         return self.buffers.ridge_down.crest_delta

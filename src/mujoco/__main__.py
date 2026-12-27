@@ -3,6 +3,7 @@
 import argparse
 import csv
 from contextlib import ExitStack
+from copy import deepcopy
 from pathlib import Path
 
 import mujoco
@@ -43,7 +44,7 @@ def _parser(templates):
     checkpoints = parser.add_mutually_exclusive_group()
     checkpoints.add_argument("--checkpoint", "--ckpt", type=int, help="checkpoint 轮数，默认使用最新一份")
     checkpoints.add_argument("--checkpoint-path", type=Path, help="指定 .pt 文件，同目录需要 cfgs.pkl")
-    parser.add_argument("--scene", choices=("flat", "rmuc2027"), default="flat", help="平地或 RMUC2027 场地，默认平地")
+    parser.add_argument("--scene", choices=("flat", "stairs_up", "rmuc2027"), default="flat", help="平地、20 cm 单级上台阶或 RMUC2027 场地")
     parser.add_argument("--tunnel-height", type=float, help="RMUC2027 红方 B 洞净高（m），默认 0.25")
     parser.add_argument("--no-vis", action="store_true", help="无窗口运行")
     parser.add_argument("--steps", type=int, help="执行的策略周期数。无窗口模式默认只做一次静态推理")
@@ -67,7 +68,8 @@ def _parser(templates):
 
 
 def _load_policy(saved, env, train_cfg):
-    actor_cfg = dict(train_cfg["actor"])
+    # RSL-RL 构造分布时会 pop 嵌套配置，比较多份权重时需要保留原配置。
+    actor_cfg = deepcopy(train_cfg["actor"])
     actor_class = resolve_callable(actor_cfg.pop("class_name"))
     obs_groups = train_cfg["obs_groups"]
     if tuple(obs_groups.get("actor", ())) != ("policy",):

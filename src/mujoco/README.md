@@ -42,6 +42,32 @@
 
 键盘从 `--command` 或 **Commands** 面板的当前值开始调整。每个轴默认取 checkpoint 基础配置和所有课程阶段 `command_ranges` 中的最低下限与最高上限，速度范围也包含零。例如，基础速度为 `[3, 3]` 而课程中有 `[-3.2, 3.2]` 时，键盘可在 −3.2 到 3.2 m/s 之间调节。编辑面板数值时快捷键暂时失效。
 
+## 普通行驶上台阶
+
+`--scene stairs_up` 加载 20 cm 高的单级台阶，前沿位于世界 x=0，初始车身中心距前沿 1 m。以下示例先给高度命令，运行后可用方向键起步。
+
+```bash
+.venv/bin/python -m src.mujoco -e ng_v6 --version 1 --checkpoint 7000 \
+  --scene stairs_up --command 0 0 0.26
+```
+
+[批量复测工具](../../tools/stairs_up_probe.py) 在每次试验前清空策略记忆、动作和观测历史，按存档的高度容差和保持时间原地升高。之后等待 `--wait` 秒再起步，不主动转向。默认直接下发速度指令，`--key-interval` 大于零时从 0.5 m/s 起按指定秒数逐档增加 0.5 m/s，直到达到目标。等待和按键间隔按控制周期取整。
+
+```bash
+.venv/bin/python -m tools.stairs_up_probe \
+  --checkpoint-path logs/ng_v6/version_0001/model_7000.pt \
+  --distance 0.7 1.2 --speed 1.5 2.0 --height 0.25 0.26 \
+  --yaw 0 --wait 0.6 --key-interval 0 0.2 --seed 42 \
+  --output /tmp/stairs_up_7000.csv
+```
+
+每个参数组合一行，输出到新文件。省略 `--height` 时取该存档 `stairs_up` 的最高目标车高。每次从起步起最多等 4 s 触台，触台后最多观察 2 s。
+
+- `reached` 表示至少一拍双轮越过终点并接触台面、基座和腿部无触台且倾角合格。`stable` 还要求连续满足存档的保持时间。终点距离、倾角和受力阈值均来自存档。两者的分母都包含未起步和未触台的试验。
+- `first_contact` 记录首次检测到的受力连杆。`approach_vx_m_s`、`approach_height_m` 取其前一控制拍。动作与传感器延迟沿用 MuJoCo 回放设置。
+- 每侧的 `retract_120ms_m` 和 `retract_m` 分别是触台前一拍腿长减去触台后 120 ms、350 ms 内最短腿长。`swing_deg` 和 `target_swing_deg` 是后 350 ms 内的最大实际和下发摆角，正值表示向后。
+- `target_gap_drop_rad` 使用下发的前电机角减后电机角，记录这个差值在 350 ms 内的最大下降量。另列出下降 0.2 rad 和实际缩腿 2 cm 相对触台的首次达标时间（ms）。未达标记为 NaN。这两个阈值仅用于比较响应时间。
+
 ## RMUC2027 场地
 
 用 `--scene rmuc2027` 加载完整场地，底盘从红方 B 洞中心前方 0.8 m 处沿 +X 方向出发。场地保留两侧的坡道、台阶、围挡、发射舱和六个通道。ToF 测距使用场地碰撞面。

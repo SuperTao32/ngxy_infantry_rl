@@ -15,7 +15,9 @@ TERRAIN_REWARD_OVERRIDES = {
     "stairs_up": {
         "stairs_up_wheel_support": 1.0,  # 双轮在台阶面承重时按新增最远进度计分，不乘 dt。
         "stairs_up_wheel_airborne": 1.0,  # 先有轮子支撑再双轮离地，每回合只奖励一次；不乘 dt。
-        "stairs_up_leg_retraction": 10.0,  # 入台后的平均缩腿量，仅奖励新纪录，累计上限为一级台阶高度；不乘 dt。
+        "stairs_up_leg_retraction": 10.0,  # 同一拍缩短较少侧的新增纪录（m），累计上限为一级台阶高度。
+        "stairs_up_leg_backswing": 1.0,  # 入台后双腿同时后摆，按较小角度的新增纪录计分。
+        "stairs_up_edge_clearance": 2.0,  # 双轮首次过沿后，按较小的轮底净空计分一次。
         "stairs_up_wheel_wall_force": -0.02,  # 双轮无地面支撑时，轮子撞压各级立面的法向力之和，N；按 dt 积分。
         "task_lateral": 0,
         "task_heading": 0,
@@ -168,4 +170,17 @@ def get_cfg(*, standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT
                 "standing_probability": 0.25,  # 保持最高目标高度，抽到停车时整回合不给前进指令。
             }
         )
+    stairs_up = config["terrains"]["stairs_up"]
+    stairs_up["reset"]["distance_range_m"] = [0.7, 2.5]
+    stairs_up["approach"] = {
+        "wait_range_s": [0.0, 0.8],  # 高度和偏航达标后的额外等待。
+        "no_wait_probability": 0.25,
+        "direct_speed_probability": 0.5,  # 独立抽取直接给目标速度或逐档加速。
+        "speed_increment_m_s": 0.5,
+        "increment_interval_range_s": [0.1, 0.4],
+    }
+    stairs_up["traversal"] = {
+        "backswing_target_deg": 20.0,
+        "clearance_target_m": 0.02,
+    }
     return config

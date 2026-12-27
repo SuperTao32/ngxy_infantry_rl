@@ -4,37 +4,53 @@ import math
 
 import torch
 
+from .stairs_up import StairsUpEdge
+
 
 class StairsUpRetraction:
-    """入台时固定平均腿长，只累计新的最大缩腿量，整回合最多一级台阶或凸台高度。"""
+    """入台时固定两侧腿长，只累计新增缩腿量，整回合最多一级台阶或凸台高度。"""
 
-    def __init__(self, env):
+    def __init__(self, env, traversal_config=None):
+        self.edge = StairsUpEdge(env, traversal_config) if traversal_config is not None else None
+        # 局部入口 x、缩腿计分上限、首级台面世界 z。
         self.steps = env.commands.new_tensor([
-            [geometry.start_x, geometry.step_height] if name == "stairs_up" else
-            [geometry.start_x, geometry.boxes[1][1][2] - geometry.origin[2]]
-            if name == "platform_ridge_up" else [0., 0.]
+            [geometry.start_x, geometry.step_height, geometry.origin[2] + geometry.step_height] if name == "stairs_up" else
+            [geometry.start_x, geometry.boxes[1][1][2] - geometry.origin[2], geometry.boxes[1][1][2]]
+            if name == "platform_ridge_up" else [0., 0., 0.]
             for name, geometry in zip(env.terrain.tile_types, env.terrain.geometries)
         ])
         self.started = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-        self.entry_length = env.commands.new_zeros(env.num_envs)
-        self.max_retraction = torch.zeros_like(self.entry_length)
-        self.delta = torch.zeros_like(self.entry_length)
+        self.entry_length = env.commands.new_zeros((env.num_envs, 2))
+        self.max_retraction = env.commands.new_zeros(env.num_envs)
+        self.delta = torch.zeros_like(self.max_retraction)
 
     def reset(self, mask):
+        if self.edge is not None:
+            self.edge.reset(mask)
         for value in (self.started, self.entry_length, self.max_retraction, self.delta):
             value[mask] = 0
 
-    def update(self, env, buffers, in_lane):
+    def update(self, env, buffers, in_lane, wheels):
         moving = ~env._standing_command_mask()
-        valid = buffers.assigned & buffers.was_active & in_lane & ~env.terminated_buf & moving
+        active = buffers.assigned & buffers.was_active
+        valid = active & in_lane & ~env.terminated_buf & moving
+        if self.edge is not None:
+            # 双轮过沿当拍仍可计分，下一拍起停止，落台后再下蹲不算缩腿。
+            valid &= ~env.reset_buf & ~self.edge.crossed.all(dim=1)
         steps = self.steps[env.terrain_tile_index]
         local_x = env.base_pos[:, 0] - env.terrain_spawn_centers[:, 0]
         above_step = (local_x >= steps[:, 0]) & (env.base_height > 0.0)
         entered = valid & above_step & ~self.started
-        length = env.leg_length.mean(dim=1)
-        self.entry_length.copy_(torch.where(entered, length, self.entry_length))
+        self.entry_length.copy_(torch.where(entered[:, None], env.leg_length, self.entry_length))
         self.started.logical_or_(entered)
-        retraction = torch.minimum((self.entry_length - length).clamp_min(0.0), steps[:, 1])
+        if self.edge is None:
+            # 上行平台凸台和旧存档沿用平均腿长。
+            shortening = self.entry_length.mean(dim=1) - env.leg_length.mean(dim=1)
+        else:
+            # 同一拍取较小侧，不能用左右腿先后单独收起的峰值拼出双腿缩短。
+            shortening = (self.entry_length - env.leg_length).amin(dim=1)
+            self.edge.update(env, wheels, steps, active, valid, above_step)
+        retraction = torch.minimum(shortening.clamp_min(0.0), steps[:, 1])
         self.delta.copy_(torch.where(valid & self.started, (retraction - self.max_retraction).clamp_min(0.0), 0.0))
         self.max_retraction.add_(self.delta)
 
@@ -165,10 +181,11 @@ class RidgeDownTraversal:
 
 
 class TerrainCrossBuffers:
-    def __init__(self, env, config, *, landing_config=None, stairs_up_retraction=False, stairs_up_airborne=False, ridge_down=False):
+    def __init__(self, env, config, *, landing_config=None, stairs_up_retraction=False, traversal_config=None,
+                 stairs_up_airborne=False, ridge_down=False):
         self.landing = StairsDownLanding(env, landing_config) if landing_config is not None else None
         self.ridge_down = RidgeDownTraversal(env) if ridge_down else None
-        self.retraction = StairsUpRetraction(env) if stairs_up_retraction else None
+        self.retraction = StairsUpRetraction(env, traversal_config) if stairs_up_retraction else None
         self.wheel_airborne = StairsUpWheelAirborne(env) if stairs_up_airborne else None
         self.hold_steps = max(1, math.ceil(config["success_hold_s"] / env.dt - 1e-9))
         self.min_upright_cos = math.cos(math.radians(config["max_tilt_deg"]))

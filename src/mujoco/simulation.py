@@ -24,6 +24,7 @@ from src.genesis.motor import FirstOrderDCMotor
 from src.genesis.observation_delay import DEFAULT_OBS_DELAY_SUBSTEPS, ObservationDelay
 from src.genesis.sensors.tof import ToFHistory, ToFSamplingClock, resolve_tof_cfg, tof_direction
 from src.genesis.tasks.jump.config import MODE_NAMES
+from src.genesis.terrains.stairs_up import PARAMETERS as STAIRS_UP
 from src.genesis.utils.gas_spring import gas_spring_force
 from src.genesis.utils.kinematics import compute_leg_length, constrain_leg_targets
 from src.genesis.utils.tensor_utils import as_gain_tensor
@@ -133,8 +134,20 @@ class MujocoSimulation:
         for geom in spec.geoms:
             if geom.group == 0 or (self.scene == "rmuc2027" and geom.group == COLLISION_GROUP):
                 geom.group = 1
-        if self.scene == "flat":
-            spec.body(self.env_cfg.get("base_link_name", "base_link")).pos[2] = self.reset_height
+        if self.scene in ("flat", "stairs_up"):
+            base = spec.body(self.env_cfg.get("base_link_name", "base_link"))
+            base.pos[2] = self.reset_height
+            if self.scene == "stairs_up":
+                # 前沿固定在世界 x=0，改变出生距离时无需重新编译场景。
+                base.pos[0] = -1.0
+                half_height = STAIRS_UP["step_height"] / 2
+                spec.worldbody.add_geom(
+                    name="sim2sim_step", type=mujoco.mjtGeom.mjGEOM_BOX,
+                    pos=(5., 0., half_height), size=(5., 4., half_height),
+                    rgba=(0.52, 0.54, 0.56, 1.0), friction=(1.0, 0.01, 0.01),
+                )
+                spec.stat.extent = 1.3
+                spec.stat.meansize = 0.05
             spec.worldbody.add_geom(
                 name="sim2sim_floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=(0.0, 0.0, 0.05),
                 rgba=(0.32, 0.34, 0.36, 1.0), friction=(1.0, 0.01, 0.01),

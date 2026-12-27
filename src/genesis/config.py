@@ -238,7 +238,7 @@ def get_command_cfg() -> dict:
         "base_height_range": [MIN_BASE_HEIGHT_M, MAX_BASE_HEIGHT_M],
         "standing_probability": 0.1,
         "high_speed_ang_vel": {
-            "lin_vel_threshold": 1.5,
+            "lin_vel_threshold": 2.0,
             "max_abs_ang_vel": 2.0,
         },
         "high_base_height_velocity_limits": {
