@@ -6,7 +6,7 @@ PHASE_NAMES = ("takeoff", "flight", "landing")
 MODE_NAMES = ("JUMP_20", "JUMP_40")
 MODE_HEIGHTS = (0.20, 0.40)
 # 平地跳、跳台共用。只在构建默认配置时缩放，存档和课程使用实际权重。
-JUMP_REWARD_SCALE = 0.30
+JUMP_REWARD_SCALE = 1.0
 
 
 def get_height_profile(*, standing_height_m=STANDING_HEIGHT_M):

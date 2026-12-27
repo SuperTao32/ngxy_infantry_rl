@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""接收 Sysid_log 二进制帧，校验 CRC 后保存控制参考量和实测状态。"""
+"""接收 Sysid_log 或 RL JustFloat 观测帧并保存 CSV。"""
 
 import argparse
 import csv
@@ -19,6 +19,7 @@ DEFAULT_DATA_LEN = PAYLOAD.size
 DEFAULT_PORT = "/dev/ttyUSB0"
 DEFAULT_BAUD = 921600
 SAMPLE_RATE_HZ = 500
+RL_SAMPLE_RATE_HZ = 100
 SINGLE_MOTOR_SAMPLE_RATE_HZ = 1000
 SERIAL_TARGET_CHANNELS = TARGET_CHANNELS | {"motor": ("motor",)}
 SINGLE_MOTOR_DATA_LEN = struct.calcsize("<I4f")
@@ -142,6 +143,63 @@ class CsvRecorder(FrameDecoder):
         return super().status("保存")
 
 
+# 对应 Locomotion_policy_input（RL_TOF_HISTORY_FRAMES = 0）。
+RL_JOINTS = ("left_front", "left_rear", "right_front", "right_rear")
+RL_FIELDS = (
+    *(f"imu_ang_vel_{axis}" for axis in "xyz"),
+    *(f"projected_gravity_{axis}" for axis in "xyz"),
+    *(f"fdb_joint_pos_{joint}" for joint in RL_JOINTS),
+    *(f"fdb_joint_vel_{joint}" for joint in RL_JOINTS),
+    "fdb_wheel_vel_left", "fdb_wheel_vel_right", "leg_length_left", "leg_length_right",
+    *(f"actions_{joint}" for joint in RL_JOINTS), "actions_left_wheel", "actions_right_wheel",
+    "commands_vx", "commands_yaw_rate", "commands_height", "commands_jump_20", "commands_jump_40",
+    "jump_phase_sin", "jump_phase_cos", "jump_phase_half_sin", "jump_phase_half_cos",
+)
+
+
+class RlRecorder:
+    payload = struct.Struct(f"<{len(RL_FIELDS)}f")
+    tail = struct.pack("<f", math.inf)
+    frame_size = payload.size + len(tail)
+
+    def __init__(self, output, sample_rate=RL_SAMPLE_RATE_HZ):
+        self.writer = csv.writer(output)
+        self.writer.writerow(["time", *RL_FIELDS])
+        self.sample_rate = sample_rate
+        self.pending = bytearray()
+        self.rows = self.discarded_bytes = self.invalid_values = 0
+        self.resync = False
+
+    def accept(self, chunk):
+        self.pending.extend(chunk)
+        while self.resync or len(self.pending) >= self.frame_size:
+            # 帧长不符时丢弃到下一个帧尾，避免把错位的 132 字节当成观测。
+            if self.resync or self.pending[self.payload.size:self.frame_size] != self.tail:
+                end = self.pending.find(self.tail)
+                self.resync = end < 0
+                if self.resync:
+                    # 仅保留可能被拆开的帧尾，避免无效输入无限积累。
+                    discard = max(0, len(self.pending) - len(self.tail) + 1)
+                else:
+                    discard = end + len(self.tail)
+                self.discarded_bytes += discard
+                del self.pending[:discard]
+                if self.resync:
+                    return
+                continue
+            values = self.payload.unpack_from(self.pending)
+            del self.pending[:self.frame_size]
+            if not all(map(math.isfinite, values)):
+                self.invalid_values += 1
+                continue
+            # JustFloat 无设备时间戳，按完整帧序号估算秒数。
+            self.writer.writerow([(self.rows + self.invalid_values) / self.sample_rate, *values])
+            self.rows += 1
+
+    def status(self):
+        return f"保存 {self.rows} 帧，非法数值 {self.invalid_values}，丢弃 {self.discarded_bytes} 字节"
+
+
 def receive(port, output, recorder):
     last_report = time.monotonic()
     try:
@@ -161,11 +219,11 @@ def receive(port, output, recorder):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=(*SERIAL_TARGET_CHANNELS, "single_motor"), help="采集对象，决定文件名前缀、列名和时间单位")
+    parser.add_argument("--target", choices=(*SERIAL_TARGET_CHANNELS, "single_motor", "rl"), help="rl 接收 JustFloat 观测，time 按标称频率估算（秒）")
     parser.add_argument("--port", default=DEFAULT_PORT, help="串口，例如 /dev/ttyUSB0 或 COM3")
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD, help="波特率，默认 921600")
-    parser.add_argument("--data-len", type=int, help="固件 config.data_len，单电机默认 20，其余模式默认 28")
-    parser.add_argument("--sample-rate-hz", type=int, help="用于估算串口带宽的标称频率，单电机默认 1000，其余模式默认 500")
+    parser.add_argument("--data-len", type=int, help="固件 config.data_len，RL 固定 132，单电机默认 20，其余模式默认 28")
+    parser.add_argument("--sample-rate-hz", type=int, help="用于估算串口带宽的标称频率，RL 默认 100，单电机默认 1000，其余模式默认 500")
     parser.add_argument("--out", type=Path, help="输出 CSV 路径，默认写入 logs/sysid/采集对象_日期_时间.csv")
     args = parser.parse_args(argv)
     out = args.out
@@ -176,14 +234,21 @@ def main(argv=None):
     target = "motor" if args.target == "single_motor" else args.target
     channels = SERIAL_TARGET_CHANNELS.get(target, LEG_CHANNELS)
     single_motor = target == "motor"
-    try:
-        data_len = capture_data_len(args.data_len, single_motor=single_motor)
-    except ValueError as exc:
-        parser.error(str(exc))
-    frame_size = data_len + 5
+    if target == "rl":
+        if args.data_len not in (None, RlRecorder.payload.size):
+            parser.error(f"RL JustFloat 载荷必须为 {RlRecorder.payload.size} 字节")
+        frame_size = RlRecorder.frame_size
+        default_rate = RL_SAMPLE_RATE_HZ
+    else:
+        try:
+            data_len = capture_data_len(args.data_len, single_motor=single_motor)
+        except ValueError as exc:
+            parser.error(str(exc))
+        frame_size = data_len + 5
+        default_rate = SINGLE_MOTOR_SAMPLE_RATE_HZ if single_motor else SAMPLE_RATE_HZ
     sample_rate = args.sample_rate_hz
     if sample_rate is None:
-        sample_rate = SINGLE_MOTOR_SAMPLE_RATE_HZ if single_motor else SAMPLE_RATE_HZ
+        sample_rate = default_rate
     if sample_rate <= 0:
         parser.error("--sample-rate-hz 必须为正整数")
     minimum_baud = frame_size * sample_rate * 10
@@ -198,7 +263,11 @@ def main(argv=None):
         with out.open("x", newline="", encoding="utf-8", buffering=65536) as output:
             with serial.Serial(args.port, args.baud, timeout=0.1) as port:
                 print(f"接收 {args.port} @ {args.baud}，标称 {sample_rate} Hz / {frame_size} 字节 → {out}，按 Ctrl+C 保存退出", flush=True)
-                receive(port, output, CsvRecorder(output, data_len, channels=channels))
+                if target == "rl":
+                    recorder = RlRecorder(output, sample_rate)
+                else:
+                    recorder = CsvRecorder(output, data_len, channels=channels)
+                receive(port, output, recorder)
     except (OSError, ValueError, serial.SerialException) as exc:
         parser.exit(1, f"采集停止：{exc}\n")
 

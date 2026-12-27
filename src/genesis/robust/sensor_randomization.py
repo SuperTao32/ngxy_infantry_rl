@@ -26,11 +26,11 @@ def default_sensor_randomization_cfg(*, enabled=False):
         "tof": default_tof_randomization_cfg(),
         "imu": {
             # gyro_bias 可用标量、三轴固定值或按环境、按轴采样的 [min, max]（rad/s）。
-            "gyro_noise": 0.1,
+            "gyro_noise": 0.02,
             "gyro_bias": [-0.005, 0.005],
             "gyro_random_walk": 0.00001,
             # actor 重力投影的高斯白噪声标准差，可用标量或 XYZ 三轴值。
-            "gravity_noise": 0.05,
+            "gravity_noise": 0.005,
         },
         "joint_pos": {"enabled": True, "std": 0.001},
         "joint_vel": {"enabled": True, "std": 0.05, "resolution_rad_s": 0.0},

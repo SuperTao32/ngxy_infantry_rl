@@ -53,7 +53,7 @@ def default_dynamics_randomization_cfg(*, enabled=False):
         "active_joints": {
             "enabled": True,
             # 四腿电机和双轮各自的 MJCF 标称参数倍率，标称为零的项仍为零。
-            "armature_ratio_range": [0.7, 1.2],
+            "armature_ratio_range": [1.7, 1.2],
             "frictionloss_ratio_range": [0.8, 1.2],
             "damping_ratio_range": [0.8, 1.2],
         },
