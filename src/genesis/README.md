@@ -20,7 +20,7 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 
 `control_dt` 是策略周期，默认为 10 ms（100 Hz）。底层控制与物理子步都是 1 ms（1000 Hz），因此每次 `env.step(action)` 默认发布一条新动作并执行 10 个底层拍。
 
-`simulate_action_latency` 默认开启，`action_delay_substeps` 默认为 `[3, 7]`。Actor 每发布一条动作，就为每个环境独立均匀采样一次整数延迟，含上下界。到期时底层同时读取该动作的腿和轮分量，并持续使用到下一条动作到期。若两条动作同时到期则使用较新的动作，迟到的旧动作不会覆盖已应用的新动作。`[5, 5]` 固定为 5 ms，`[0, 0]` 或关闭延迟时在第一底层拍应用。旧存档开启延迟但缺少范围时，沿用一个策略周期的延迟。 [动作队列](action_delay.py)
+`simulate_action_latency` 默认开启，`action_delay_substeps` 默认为 `[1, 3]`。Actor 每发布一条动作，就为每个环境独立均匀采样一次整数延迟，含上下界。到期时底层同时读取该动作的腿和轮分量，并持续使用到下一条动作到期。若两条动作同时到期则使用较新的动作，迟到的旧动作不会覆盖已应用的新动作。`[5, 5]` 固定为 5 ms，`[0, 0]` 或关闭延迟时在第一底层拍应用。旧存档开启延迟但缺少范围时，沿用一个策略周期的延迟。 [动作队列](action_delay.py)
 
 ### 执行器延迟（Actuator Delay）和力矩响应
 
@@ -30,7 +30,7 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 
 | 参数 | 腿部关节 | 车轮 |
 | --- | --- | --- |
-| 执行器纯延迟 `*_actuator_delay_s` | 4.776 ms（5 拍） | 0.227 ms（1 拍） |
+| 执行器纯延迟 `*_actuator_delay_s` | 2 ms（2 拍） | 0 ms（0 拍） |
 | 力矩时间常数 `*_torque_time_constant_s` | 12 ms（0.012 s） | 3.6 ms（0.0036 s） |
 | 堵转力矩 `stall_torque_nm` | 40 N·m | 4.5276 N·m |
 | 空载转速 `no_load_speed_rpm` | 160 rpm | 约 685.1 rpm |
@@ -45,6 +45,24 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 
 - 新训练和默认续训使用当前环境配置。续训时可用 `--resume-config saved` 读取存档中的环境配置。 [训练入口](train.py)
 - 手动与自动评估及 Actor Probe 默认使用 checkpoint 同目录的 `cfgs.pkl`。训练、评估和 Actor Probe 均可用 `--action-delay-substeps MIN MAX` 设置策略延迟，并用 `--joint-actuator-delay-s` 和 `--wheel-actuator-delay-s` 分别覆盖执行器延迟。 [评估入口](eval.py) · [Actor Probe](../../tools/actor_probe/README.md)
+
+### 电机与主动关节随机化
+
+在 [动力学配置](robust/dynamics_randomization.py) 的 `env_cfg.randomization.dynamics` 下设置。物理复位时只更新被复位的环境，回合内保持不变。下表为课程强度 `domain_rand.strength = 1` 时的默认范围。强度为 0 时使用标称值，中间强度线性插值。
+
+| 配置项 | 默认范围 | 采样方式 |
+| --- | --- | --- |
+| `motor_strength.ratio_range` | 0.8～1.0 | 六台电机独立，同一台电机的控制增益、力矩上限和堵转力矩共用倍率 |
+| `actuator_response.*_time_constant_ratio_range` | 0.8～1.2 | 六台电机独立，腿为 9.6～14.4 ms，轮为 2.88～4.32 ms |
+| `actuator_response.*_delay_offset_range_s` | −2～4 ms | 腿、轮两组独立，组内共享，叠加到标称纯延迟后下限为 0 |
+| `motor_offset.offset_range` | −0.05～0.05 rad | 四个腿部位置编码器独立，轮速目标不受影响 |
+| `active_joints.armature_ratio_range` | 0.7～1.2 | 六个主动关节各自的附加转动惯量倍率 |
+| `active_joints.frictionloss_ratio_range` | 0.8～1.2 | 六个主动关节各自的库仑摩擦倍率 |
+| `active_joints.damping_ratio_range` | 0.8～1.2 | 六个主动关节各自的黏性阻尼倍率 |
+
+腿部零偏 `δ` 表示编码器读数为零时的物理角度。Actor 读取 `q_true − δ + 位置白噪声`，再减去默认角度，虚拟腿长使用同一份测量。物理控制在动作延迟之后、几何限位之前使用 `q_cmd + δ` 作为目标。未触发限位时，PD 位置误差为 `q_cmd − (q_true − δ)`。位置白噪声只影响 Actor，critic 和奖励继续读取物理真值。手动设置的固定零偏优先于随机采样。
+
+主动关节参数始终以模型初始值为基准，标称为零的参数保持为零。旧配置缺少 `active_joints` 时此组关闭。Genesis 更新附加惯量会重算约束权重，可将 `armature_ratio_range` 设为 `[1.0, 1.0]` 单独跳过这部分开销。`env.domain_rand.diagnostics(i)` 返回环境 `i` 的六维强度和主动关节参数，顺序为左前、左后、右前、右后、左轮、右轮。时间常数分为 `joint_time_constant_s` 和 `wheel_time_constant_s`。
 
 ### 随机观测延迟
 

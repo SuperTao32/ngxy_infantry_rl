@@ -28,7 +28,7 @@ def normalize_randomization_config(env_cfg, obs_cfg):
     if config.keys() - {"dynamics", "sensors", "wheel_slip"}:
         raise ValueError("randomization supports dynamics, sensors and wheel_slip")
     config.setdefault("dynamics", deepcopy(env_cfg.get("domain_rand", {"enabled": False})))
-    # 旧存档中的独立 PD 增益随机化已移除，保留 motor_strength 的统一倍率。
+    # 旧存档中的独立 PD 增益随机化已移除，同一电机的增益和力矩上限共用一个倍率。
     config["dynamics"].pop("motor_gains", None)
     imu = obs_cfg.get("imu", {})
     if "sensors" not in config and any(key in imu for key in IMU_ERROR_KEYS):

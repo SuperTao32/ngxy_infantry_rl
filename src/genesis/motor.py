@@ -54,7 +54,7 @@ class FirstOrderDCMotor:
             history_steps = self._delay_steps(max_delay_s)
             self._env_ids = torch.arange(len(torque), device=torque.device)
             self._env_delay_steps = torch.full_like(self._env_ids, self.delay_steps)
-            self._env_response_weight = torque.new_full((len(torque), 1), self.response_weight)
+            self._env_response_weight = torch.full_like(torque, self.response_weight)
         self._ref_history = torque.new_zeros((history_steps + 1, *torque.shape)) if history_steps else None
         self._cursor = 0
         self.stall_torque = None
@@ -68,13 +68,16 @@ class FirstOrderDCMotor:
         return max(1, steps) if delay_s else 0
 
     def set_response(self, env_ids, *, delay_s, time_constant_s):
-        """为下一回合更新所选环境的延迟拍数和一阶响应系数。"""
+        """组内共享延迟拍数，时间常数支持逐电机或逐环境给定。"""
         ticks = delay_s / self.dt
         nearest = ticks.round()
         steps = torch.where((ticks - nearest).abs() <= 1e-12, nearest, ticks.ceil())
         self._env_delay_steps[env_ids] = steps.clamp_min_(1).masked_fill_(delay_s == 0.0, 0).long()
+        if time_constant_s.ndim == 1:
+            time_constant_s = time_constant_s[:, None]
+        # T=0 对应瞬时响应，浮点除法得到 -inf，权重恰为 1。
         weight = -torch.expm1(-self.dt / time_constant_s)
-        self._env_response_weight[env_ids, 0] = weight.to(self.torque.dtype)
+        self._env_response_weight[env_ids] = weight.to(self.torque.dtype)
 
     def _configure_dc_motor(self, *, stall_torque_nm, no_load_speed_rpm=None, no_load_speed_rad_s=None, torque_scale=1.0):
         if (no_load_speed_rpm is None) == (no_load_speed_rad_s is None):

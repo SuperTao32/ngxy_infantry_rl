@@ -290,6 +290,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             ),
             rigid_options=gs.options.RigidOptions(
                 batch_dofs_info=self.batch_dofs_info,
+                # 设置 armature 会重算 link 的约束逆权重，局部 reset 需要隔离这部分数据。
+                batch_links_info=self.domain_rand.armature_enabled,
                 enable_self_collision=False,
                 tolerance=1e-5,
                 max_collision_pairs=self.terrain.max_collision_pairs,
@@ -937,7 +939,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.joint_pos[reset_env_ids] = reset_joint_pos
         self.leg_length[reset_env_ids] = reset_leg_length
         self.leg_angle[reset_env_ids] = reset_leg_angle
-        self.target_joint_pos[reset_env_ids] = self.default_joint_pos
+        self.target_joint_pos[reset_env_ids] = self.domain_rand.offset_joint_targets(self.default_joint_pos, reset_env_ids)
         self.reset_buf[reset_env_ids] = True
         for name in ("height_gate", "attitude_gate", "acceleration_gate", "tracking_gate_raw", "tracking_gate"):
             getattr(self, name)[reset_env_ids] = 1.0
@@ -1120,7 +1122,9 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             joint_vel = self.robot.get_dofs_velocity(self.joints_dof_idx)
             feedback = self.sensor_noise.quantize_velocity("joint_vel", joint_vel)
             tau_ref = self.joint_kp * (self.target_joint_pos - joint_pos) - self.joint_kd * feedback
-            torque = self._joint_motor.compute(tau_ref, joint_vel, self.joint_force_limit, strength=self.domain_rand.motor_strengths)
+            torque = self._joint_motor.compute(
+                tau_ref, joint_vel, self.joint_force_limit, strength=self.domain_rand.joint_motor_strengths,
+            )
             self.robot.control_dofs_force(torque, self.joints_dof_idx)
 
         if self._wheel_motor is None:
@@ -1129,7 +1133,9 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             wheel_vel = self.robot.get_dofs_velocity(self.wheels_dof_idx)
             feedback = self.sensor_noise.quantize_velocity("wheel_vel", wheel_vel)
             tau_ref = self.wheel_kd * (self.target_wheel_vel - feedback)
-            torque = self._wheel_motor.compute(tau_ref, wheel_vel, self.wheel_force_limit, strength=self.domain_rand.motor_strengths)
+            torque = self._wheel_motor.compute(
+                tau_ref, wheel_vel, self.wheel_force_limit, strength=self.domain_rand.wheel_motor_strengths,
+            )
             self.robot.control_dofs_force(torque, self.wheels_dof_idx)
 
     def _reset_motor_control(self, env_ids):

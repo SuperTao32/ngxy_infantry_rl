@@ -12,7 +12,11 @@ from ..motor import FirstOrderDCMotor
 
 MOTOR_NAMES = ("joint_kp", "joint_kd", "wheel_kd", "joint_force_limit", "wheel_force_limit")
 SPRING_NAMES = ("preload_force", "stiffness", "quadratic_stiffness", "damping")
-EXTENDED_GROUPS = ("base_mass", "com_displacement", "motor_strength", "motor_offset", "actuator_response", "gas_spring", "passive_joints", "push")
+ACTIVE_JOINT_PARAMS = ("armature", "frictionloss", "damping")
+EXTENDED_GROUPS = (
+    "base_mass", "com_displacement", "motor_strength", "motor_offset", "actuator_response",
+    "gas_spring", "active_joints", "passive_joints", "push",
+)
 
 
 def default_push_cfg():
@@ -36,15 +40,22 @@ def default_dynamics_randomization_cfg(*, enabled=False):
         "friction": {"enabled": True, "ratio_range": [0.6, 2.0]},
         "base_mass": {"enabled": True, "added_mass_range": [-1.0, 2.0]},  # kg
         "com_displacement": {"enabled": True, "displacement_range": [-0.02, 0.02]},  # m, xyz 独立
-        "motor_strength": {"enabled": True, "ratio_range": [0.8, 1.0]},
-        "motor_offset": {"enabled": True, "offset_range": [-0.05, 0.05]},  # rad, 仅腿部位置控制
+        "motor_strength": {"enabled": True, "ratio_range": [0.8, 1.0]},  # 每台电机独立，增益和力矩上限共用倍率
+        "motor_offset": {"enabled": True, "offset_range": [-0.05, 0.05]},  # rad，腿部编码器反馈减偏移，物理目标加偏移
         "actuator_response": {
             "enabled": True,
-            # 延迟偏移以秒计，叠加后下限为 0；时间常数按标称值的倍率采样。
-            "joint_delay_offset_range_s": [-0.002, 0.002],
-            "wheel_delay_offset_range_s": [-0.002, 0.002],
+            # 纯延迟按腿、轮两组采样，时间常数逐电机独立采样。
+            "joint_delay_offset_range_s": [-0.002, 0.004],
+            "wheel_delay_offset_range_s": [-0.002, 0.004],
             "joint_time_constant_ratio_range": [0.8, 1.2],
             "wheel_time_constant_ratio_range": [0.8, 1.2],
+        },
+        "active_joints": {
+            "enabled": True,
+            # 四腿电机和双轮各自的 MJCF 标称参数倍率，标称为零的项仍为零。
+            "armature_ratio_range": [0.7, 1.2],
+            "frictionloss_ratio_range": [0.8, 1.2],
+            "damping_ratio_range": [0.8, 1.2],
         },
         "passive_joints": {
             "enabled": True,
@@ -85,11 +96,18 @@ class DynamicsRandomizationManager:
         self._validate_range(self.config["motor_offset"]["offset_range"], "motor_offset.offset_range", positive=False)
         self._validate_range(self.config["motor_strength"]["ratio_range"], "motor_strength.ratio_range")
         self._actuators = {}
+        self.motor_time_constants = {}
         for key, limits in self.config["actuator_response"].items():
             if key != "enabled":
                 self._validate_range(limits, f"actuator_response.{key}", positive=key.endswith("ratio_range"))
         for name in SPRING_NAMES:
             self._validate_range(self.config["gas_spring"][f"{name}_range"], f"gas_spring.{name}_range")
+        for name in ACTIVE_JOINT_PARAMS:
+            key = f"{name}_ratio_range"
+            self._validate_range(self.config["active_joints"][key], f"active_joints.{key}")
+        self.armature_enabled = (
+            self.active_joints_enabled and tuple(self.config["active_joints"]["armature_ratio_range"]) != (1., 1.)
+        )
         self._validate_passive_config()
         self.strength = self._validate_strength(self.config["strength"])
         self.push = PushRandomizer(self.config["push"], enabled=self.config["enabled"])
@@ -154,10 +172,14 @@ class DynamicsRandomizationManager:
         self.friction_ratio = torch.ones((num_envs, 1), device=reference.device, dtype=reference.dtype)
         self.added_mass = torch.zeros_like(self.friction_ratio)
         self.com_displacement = torch.zeros((num_envs, 1, 3), device=reference.device, dtype=reference.dtype)
-        self.motor_strengths = torch.ones_like(self.friction_ratio)
+        # 与策略动作同序。两组视图始终指向同一批次的倍率，供 1 kHz 电机模型直接读取。
+        counts = (len(joint_indices), len(wheel_indices))
+        self.motor_strengths = reference.new_ones((num_envs, sum(counts)))
+        self.joint_motor_strengths, self.wheel_motor_strengths = self.motor_strengths.split(counts, dim=1)
         self.motor_offsets = torch.zeros_like(self.motor_values["joint_kp"])
         self._motor_offsets_fixed = False
         self._bind_springs(spring_params, num_springs, num_envs, reference)
+        self._bind_active_joints()
         self._bind_passive_joints(passive_joint_names, passive_indices, num_envs, reference)
         self.push.bind(solver=robot.solver, links={} if push_links is None else push_links,
                        dt=dt, num_envs=num_envs, reference=reference)
@@ -174,7 +196,24 @@ class DynamicsRandomizationManager:
         )
         if self.actuator_response_enabled:
             self._actuators[group] = motor
+            self.motor_time_constants[group] = torch.full_like(torque, time_constant_s)
         return motor
+
+    def _bind_active_joints(self):
+        self.active_joint_values = {}
+        self.nominal_active_joint_values = {}
+        if not self.active_joints_enabled:
+            return
+        if not self.batched_dofs and len(self.env_ids) > 1:
+            raise ValueError("active_joints requires batched DOF parameters for multiple environments")
+        self.active_indices = torch.cat([
+            torch.as_tensor(indices, device=self.env_ids.device) for indices in (self.joint_indices, self.wheel_indices)
+        ])
+        for name in ACTIVE_JOINT_PARAMS:
+            baseline = getattr(self.robot, f"get_dofs_{name}")(self.active_indices)
+            nominal = baseline.expand_as(self.motor_strengths).clone()
+            self.nominal_active_joint_values[name] = nominal
+            self.active_joint_values[name] = nominal.clone()
 
     def _bind_passive_joints(self, names, indices, num_envs, reference):
         self.passive_joint_names = tuple(names)
@@ -249,6 +288,7 @@ class DynamicsRandomizationManager:
             self._randomize_rigids(parameter_ids)
             self._randomize_controls(parameter_ids)
             self._randomize_gas_springs(parameter_ids)
+            self._randomize_active_joints(parameter_ids)
             self._randomize_passive_joints(parameter_ids)
             self._parameters_initialized[parameter_ids] = True
         # External force timers belong to episodes even if parameters are reused.
@@ -256,6 +296,28 @@ class DynamicsRandomizationManager:
 
     def before_step(self):
         self.push.before_step()
+
+    def _randomize_active_joints(self, env_ids):
+        if not self.active_joints_enabled:
+            return
+        if not self.strength:
+            # 初始状态已有 MJCF 标称值，只有从随机化恢复标称值时才重算惯量。
+            env_ids = env_ids[self._parameters_initialized[env_ids]]
+            if not env_ids.numel():
+                return
+        cfg = self.config["active_joints"]
+        for name, values in self.active_joint_values.items():
+            if name == "armature" and not self.armature_enabled:
+                continue
+            nominal = self.nominal_active_joint_values[name][env_ids]
+            ratio = self._sample_scaled(cfg[f"{name}_ratio_range"], nominal, nominal=1.0)
+            sampled = nominal * ratio
+            setter = getattr(self.robot, f"set_dofs_{name}")
+            if self.batched_dofs:
+                setter(sampled, self.active_indices, envs_idx=env_ids)
+            else:
+                setter(sampled[0], self.active_indices)
+            values[env_ids] = sampled
 
     def _randomize_passive_joints(self, env_ids):
         if not self.passive_joints_enabled:
@@ -311,8 +373,11 @@ class DynamicsRandomizationManager:
             cfg = self.config["actuator_response"]
             for group, motor in self._actuators.items():
                 offset = self._sample_scaled(cfg[f"{group}_delay_offset_range_s"], reference, nominal=0.0)
-                ratio = self._sample_scaled(cfg[f"{group}_time_constant_ratio_range"], reference, nominal=1.0)
-                motor.set_response(env_ids, delay_s=(motor.delay_s + offset).clamp_min_(0.0), time_constant_s=motor.time_constant_s * ratio)
+                constants = self.motor_time_constants[group]
+                ratio = self._sample_scaled(cfg[f"{group}_time_constant_ratio_range"], constants[env_ids], nominal=1.0)
+                sampled = motor.time_constant_s * ratio
+                constants[env_ids] = sampled
+                motor.set_response(env_ids, delay_s=(motor.delay_s + offset).clamp_min_(0.0), time_constant_s=sampled)
 
     def set_fixed_motor_offsets(self, offsets):
         """为各腿电机设置固定的关节零点偏移（rad），物理 reset 时保留。"""
@@ -323,19 +388,22 @@ class DynamicsRandomizationManager:
         self._motor_offsets_fixed = True
 
     def correct_joint_feedback(self, joint_pos, selected):
-        """固定零点抬高仿真目标角，在编码器反馈中扣除同一偏移。"""
-        if self._motor_offsets_fixed:
+        """随机和固定零点遵循同一符号约定，只修正测量缓冲区。"""
+        if self.motor_offset_enabled or self._motor_offsets_fixed:
             joint_pos[selected] -= self.motor_offsets[selected]
 
-    def offset_joint_targets(self, targets):
+    def offset_joint_targets(self, targets, selected=slice(None)):
         """rad 偏移在动作延迟之后、几何限位之前加入；轮速目标保持原单位。"""
-        return targets + self.motor_offsets if self.motor_offset_enabled or self._motor_offsets_fixed else targets
+        return targets + self.motor_offsets[selected] if self.motor_offset_enabled or self._motor_offsets_fixed else targets
 
     def _write_motor_param(self, name, ids):
         # 同时缩放 PD 增益和力矩限幅，等价于 strength * clip(PD, ±nominal_limit)。
-        # Genesis 内置控制与一阶执行器共用相同的逐环境参数。
-        applied = self.nominal_motor_params[name] * self.motor_strengths[ids]
-        indices = self.wheel_indices if name.startswith("wheel_") else self.joint_indices
+        # Genesis 内置控制与一阶执行器共用相同的逐电机参数。
+        if name.startswith("wheel_"):
+            indices, strengths = self.wheel_indices, self.wheel_motor_strengths
+        else:
+            indices, strengths = self.joint_indices, self.joint_motor_strengths
+        applied = self.nominal_motor_params[name] * strengths[ids]
         kwargs = {"envs_idx": ids} if self.batched_dofs else {}
         values = applied.contiguous() if self.batched_dofs else applied[0]
         if name.endswith("force_limit"):
@@ -353,7 +421,9 @@ class DynamicsRandomizationManager:
             "friction_ratio": self.friction_ratio[env_idx, 0].detach().clone(),
             "added_mass_kg": self.added_mass[env_idx, 0].detach().clone(),
             "com_displacement_m": self.com_displacement[env_idx, 0].detach().clone(),
-            "motor_strength": self.motor_strengths[env_idx, 0].detach().clone(),
+            "motor_strength": self.motor_strengths[env_idx].detach().clone(),
+            **{f"{group}_time_constant_s": value[env_idx].detach().clone() for group, value in self.motor_time_constants.items()},
+            **{f"active_joint_{name}": value[env_idx].detach().clone() for name, value in self.active_joint_values.items()},
             "joint_motor_offsets_rad": self.motor_offsets[env_idx].detach().clone(),
             **{f"gas_spring_{name}_scale": value[env_idx].detach().clone() for name, value in self.gas_spring_scales.items()},
             **{f"gas_spring_{name}": value[env_idx].detach().clone() for name, value in self.gas_spring_values.items()},
