@@ -30,7 +30,7 @@ class JumpBuffers:
         float_names = (
             "height_reference", "forward_velocity", "ground_height", "clearance_target",
             "jump_base_height", "clearance",
-            "takeoff_contact_vertical_velocity",
+            "takeoff_contact_vertical_velocity", "takeoff_contact_height", "takeoff_velocity_sq",
             "base_link_acceleration_sq", "takeoff_gate", "flight_gate",
             "jump_landing_gate", "jump_landing_event", "jump_invalid",
             "task_success_event", "task_failure_event",
@@ -42,9 +42,10 @@ class JumpBuffers:
         self.scheduled_mode = torch.full_like(self.mode, -1)
         self.locomotion_commands = torch.zeros_like(env.commands)
         self.wheel_airborne = torch.zeros((env.num_envs, 2), dtype=torch.bool, device=env.device)
+        self.base_to_wheel_bottom = env.commands.new_zeros((env.num_envs, 2))
         self.base_link_velocity = env.commands.new_zeros((env.num_envs, 3))
         self._episode_buffers = tuple(getattr(self, name) for name in (*bool_names, *long_names, *float_names)) + (
-            self.locomotion_commands, self.wheel_airborne, self.base_link_velocity,
+            self.locomotion_commands, self.wheel_airborne, self.base_to_wheel_bottom, self.base_link_velocity,
         )
         self.jump_reward_state = JumpRewardState(
             env.num_envs, dt=env.dt, min_airborne_time_s=config["takeoff_min_airborne_time_s"],
@@ -72,6 +73,7 @@ class JumpBuffers:
         self.jump_base_height[mask] = env.base_pos[mask, 2] - self.ground_height[mask]
         support = (env.wheel_contact[mask] > 0.5).any(dim=1) & (env.base_contact[mask] < 0.5)
         self.takeoff_contact_vertical_velocity[mask] = torch.where(support, velocity[:, 2], 0.0)
+        self.takeoff_contact_height[mask] = torch.where(support, self.jump_base_height[mask], 0.0)
 
     def update(self, env, duration_steps):
         self.was_active.copy_(self.active)
@@ -90,6 +92,7 @@ class JumpBuffers:
         self.jump_base_height.copy_(env.base_pos[:, 2] - self.ground_height)
         wheel_center_pos = env.robot.get_links_pos(env.wheel_links_idx)
         wheel_bottom = wheel_center_pos[..., 2] - env.wheel_radius
+        self.base_to_wheel_bottom.copy_(env.base_pos[:, 2:3] - wheel_bottom)
         ground = env.terrain.height_at(wheel_center_pos[..., :2].reshape(-1, 2)).reshape(wheel_bottom.shape)
         gap = wheel_bottom - ground
         self.wheel_airborne.copy_((env.wheel_contact <= 0.5) & (gap > self.config["takeoff_min_wheel_clearance_m"]))
@@ -110,8 +113,13 @@ class JumpBuffers:
         body_clear = env.base_contact < 0.5
         supporting = self.active & (env.wheel_contact > 0.5).any(dim=1) & body_clear & ~self.has_taken_off
         self.takeoff_contact_vertical_velocity.copy_(torch.where(supporting, velocity[:, 2], self.takeoff_contact_vertical_velocity))
+        self.takeoff_contact_height.copy_(torch.where(supporting, self.jump_base_height, self.takeoff_contact_height))
         self.takeoff_gate.copy_(supporting & (self.elapsed_steps < self.takeoff_steps))
         takeoff = self.active & airborne & body_clear & ~self.has_taken_off & (self.takeoff_contact_vertical_velocity > 0.0)
+        # 支撑末拍的 base 速度受蹬伸影响。用首次双轮离地帧的同拍高度、速度折算回末次支撑高度。
+        rise = self.jump_base_height - self.takeoff_contact_height
+        speed_sq = velocity[:, 2].clamp_min(0.0).square() + 2.0 * env.gravity_magnitude * rise
+        self.takeoff_velocity_sq.copy_(torch.where(takeoff, speed_sq.clamp_min(0.0), self.takeoff_velocity_sq))
         self.has_taken_off.logical_or_(takeoff)
         landing = self.active & self.has_taken_off & ~self.has_landed & (wheel_touching.any(dim=1) | ~body_clear)
         self.jump_landing_event.copy_(landing)

@@ -503,7 +503,7 @@ def get_curriculum_cfg() -> dict:
                 "name": "jump",
                 "start_iteration": 6500,
                 "targets": {
-                    "jump": {"probability": 0.25},
+                    "jump": {"probability": 0.5},
                 },
             },
             {

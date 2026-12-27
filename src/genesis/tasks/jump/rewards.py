@@ -1,5 +1,7 @@
 """平地跳和跳台共用的跳跃奖励。"""
 
+import math
+
 import torch
 
 from ...reward_buffer import RewardBuffer
@@ -10,6 +12,11 @@ class JumpRewards(RewardBuffer):
         self.env, self.buffers, self.config = env, buffers, config
         # 弹道速度需要 base 原点的目标高度，按收腿后最低点到原点的距离换算。
         self.retracted_offset_m = max(config["height_profile"]["retracted_height_m"], buffers.base_bottom_offset_m)
+        # 旧存档没有离地速度奖励，加载时仍使用其原有的奖励列表。
+        velocity_cap = float(config.get("takeoff_velocity_cap_m_s", 3.0))
+        if not 0.0 < velocity_cap < math.inf:
+            raise ValueError("takeoff_velocity_cap_m_s must be positive and finite")
+        self.takeoff_velocity_cap_sq = velocity_cap ** 2
         super().__init__(
             env.num_envs, env.device, env.dt,
             lambda name: getattr(self, "_reward_" + name, None) or getattr(env, "_reward_" + name),
@@ -54,6 +61,21 @@ class JumpRewards(RewardBuffer):
         target = self._target_takeoff_velocity().clamp_min(1.0)
         progress = torch.clamp(self.buffers.base_link_velocity[:, 2] / target, min=-1.0, max=1.0)
         return self.buffers.takeoff_gate * progress
+
+    def _reward_takeoff_velocity(self):
+        """首次连续腾空达标时发放，离地速度独立于支撑期的弹道参考速度计分。"""
+        score = (self.buffers.takeoff_velocity_sq / self.takeoff_velocity_cap_sq).clamp_max(1.0)
+        return self.buffers.jump_reward_state.just_qualified * score
+
+    def _reward_flight_leg_retraction(self):
+        """合格腾空上升期按两侧轮底分别计分，下降时留出伸腿缓冲时间。"""
+        profile = self.config["height_profile"]
+        target = profile["retracted_height_m"]
+        travel = max(profile["extended_height_m"] - target, 1e-6)
+        error = (self.buffers.base_to_wheel_bottom - target).abs()
+        score = (1.0 - error / travel).clamp_min(0.0).mean(dim=1)
+        rising = self.buffers.base_link_velocity[:, 2] > 0.0
+        return self.buffers.flight_gate * self.buffers.jump_reward_state.takeoff_qualified * rising * score
 
     def _reward_flight_height_progress(self):
         """首次合格腾空只奖励新增净空，达标封顶，失稳追回。"""

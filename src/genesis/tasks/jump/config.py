@@ -6,7 +6,7 @@ PHASE_NAMES = ("takeoff", "flight", "landing")
 MODE_NAMES = ("JUMP_20", "JUMP_40")
 MODE_HEIGHTS = (0.20, 0.40)
 # 平地跳、跳台共用。只在构建默认配置时缩放，存档和课程使用实际权重。
-JUMP_REWARD_SCALE = 1.0
+JUMP_REWARD_SCALE = 0.30
 
 
 def get_height_profile(*, standing_height_m=STANDING_HEIGHT_M):
@@ -25,7 +25,7 @@ def get_height_profile(*, standing_height_m=STANDING_HEIGHT_M):
 def get_cfg():
     return {
         "probability": 0.0,
-        "mode_probabilities": [0.5, 0.5],
+        "mode_probabilities": [0.3, 0.7],  # 平地随机跳跃，依次为 JUMP_20、JUMP_40。
         # 只用于跳台，依次为 JUMP_20、JUMP_40。前进指令 m/s → 伸腿时 base 距台阶前沿 m。
         "distance_tables": [
             [[0.0, 0.35], [0.8, 0.35], [1.0, 0.40], [2.0, 0.60], [3.0, 0.75]],
@@ -45,6 +45,7 @@ def get_cfg():
         "jump_max_tilt_deg": 20.0,
         "takeoff_min_airborne_time_s": 0.06,
         "takeoff_min_wheel_clearance_m": 0.02,
+        "takeoff_velocity_cap_m_s": 3.0,  # 两档共用的离地速度计分上限，不限制实际速度。
         "landing_height_tolerance_m": 0.025,
         **get_reward_cfg(),
     }
@@ -71,8 +72,11 @@ def get_reward_cfg():
             "leg_extension_at_limit": -10.0,
             "base_contact": -150.0,
             # 起跳、腾空、落地
-            "takeoff_upward_velocity": 150.0,  # 支撑期持续引导，达到参考起跳速度后封顶。
-            "flight_height_progress": 1200.0,  # 只奖励新增的有效净空，失稳时追回。
+            # 分档权重按 MODE_NAMES 顺序排列，即 [JUMP_20, JUMP_40]。
+            "takeoff_upward_velocity": [50.0, 80.0],  # 支撑期持续引导，达到参考起跳速度后封顶。
+            "takeoff_velocity": [1500.0, 3000.0],  # 首次合格腾空按离地速度平方结算一次。
+            "flight_leg_retraction": [150.0, 300.0],  # 连续腾空达标后鼓励双轮收起，下降时解除。
+            "flight_height_progress": [3600.0, 6000.0],  # 只奖励新增的有效净空，失稳时追回。
             "flight_height_excess": -50000.0,  # 只扣超过缓冲的新增净空。
             "landing_base_acceleration": -0.01,
             "landing_stability": 100.0,
