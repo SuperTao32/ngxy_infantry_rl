@@ -25,11 +25,17 @@ from .simulation import MujocoSimulation
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+KEYBOARD_HELP = (
+    "窗口快捷键：P 运行/暂停，N 单步，↑/↓ 或 W/S 调速度，←/→ 或 A/D 调转向，"
+    "PgUp/PgDn 调高度，空格停车，Backspace 按所选姿态复位。"
+    "左键旋转，右键平移，滚轮缩放，F 切换跟随，Enter 重新对准机器人并跟随。"
+)
 
 
 def _parser(templates):
     parser = argparse.ArgumentParser(
         prog="python -m src.mujoco", description="在 MuJoCo 中运行 Genesis 底盘策略，查看实际输入、输出和执行器目标",
+        epilog=KEYBOARD_HELP,
     )
     parser.add_argument("-e", "--exp-name", default="wheel_leg_infantry")
     parser.add_argument("--log-root", default="logs")
@@ -85,6 +91,19 @@ def _tof_observation_enabled(configs, saved):
                 break
             enabled = stage.get("targets", {}).get("tof", {}).get("enabled", enabled)
     return enabled
+
+
+def _keyboard_ranges(configs):
+    """取 checkpoint 基础配置和所有课程阶段中每个命令轴的最宽范围。"""
+    stages = configs["curriculum_cfg"].get("stages", ())
+    sources = [configs["command_cfg"], *(stage.get("targets", {}).get("command_ranges", {}) for stage in stages)]
+    ranges = {}
+    for name in ("lin_vel_range", "ang_vel_range", "base_height_range"):
+        bounds = [source[name] for source in sources if name in source]
+        if name != "base_height_range":
+            bounds.append((0.0, 0.0))  # 单向速度区间也允许停车。
+        ranges[name] = (min(low for low, _ in bounds), max(high for _, high in bounds))
+    return ranges
 
 
 def _setup_session(session, args):
@@ -189,7 +208,8 @@ def main(argv=None):
             elif args.steps != 0:
                 from .viewer import show
 
-                show(session, args.steps)
+                print(f"[sim2sim] {KEYBOARD_HELP}", flush=True)
+                show(session, args.steps, command_ranges=_keyboard_ranges(configs))
     except (OSError, KeyError, ValueError, RuntimeError, mujoco.FatalError) as exc:
         parser.exit(1, f"[sim2sim] {exc}\n")
 

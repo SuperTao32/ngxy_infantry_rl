@@ -226,8 +226,8 @@ def get_obs_cfg() -> dict:
 def get_command_cfg() -> dict:
     return {
         "num_commands": 3,
-        "lin_vel_range": [3.0, 3.0],
-        "ang_vel_range": [-6.0, 6.0],
+        "lin_vel_range": [-3.0, 3.0],
+        "ang_vel_range": [-5.0, 5.0],
         "base_height_range": [MIN_BASE_HEIGHT_M, MAX_BASE_HEIGHT_M],
         "standing_probability": 0.1,
         "high_speed_ang_vel": {
