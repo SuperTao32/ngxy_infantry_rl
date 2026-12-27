@@ -469,13 +469,13 @@ def get_curriculum_cfg() -> dict:
                         "standing_drift": -10.0,
                     },
                     "domain_rand": {
-                        "strength": 0.6,
+                        "strength": 0.7,
                     },
                     "sensor_noise": {
-                        "strength": 0.6,
+                        "strength": 0.7,
                     },
                     "wheel_slip": {
-                        "strength": 0.6,
+                        "strength": 0.7,
                     },
                 },
             },
@@ -493,13 +493,13 @@ def get_curriculum_cfg() -> dict:
                         "platform_ridge_down": 0.1,
                     },
                     "domain_rand": {
-                        "strength": 0.8,
+                        "strength": 1.0,
                     },
                     "sensor_noise": {
-                        "strength": 0.8,
+                        "strength": 1.0,
                     },
                     "wheel_slip": {
-                        "strength": 0.8,
+                        "strength": 1.0,
                     },
                 },
             },

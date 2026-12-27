@@ -34,15 +34,15 @@ def default_dynamics_randomization_cfg(*, enabled=False):
         "enabled": enabled,
         "strength": 1.0,  # 0=标称模型，1=完整随机化范围；课程可覆盖
         "push": default_push_cfg(),
-        "friction": {"enabled": True, "ratio_range": [0.6, 1.4]},
+        "friction": {"enabled": True, "ratio_range": [0.6, 2.0]},
         "base_mass": {"enabled": True, "added_mass_range": [-1.0, 2.0]},  # kg
         "com_displacement": {"enabled": True, "displacement_range": [-0.02, 0.02]},  # m, xyz 独立
-        "motor_strength": {"enabled": True, "ratio_range": [0.9, 1.1]},
-        "motor_offset": {"enabled": True, "offset_range": [-0.03, 0.03]},  # rad, 仅腿部位置控制
+        "motor_strength": {"enabled": True, "ratio_range": [0.8, 1.0]},
+        "motor_offset": {"enabled": True, "offset_range": [-0.05, 0.05]},  # rad, 仅腿部位置控制
         "actuator_response": {
             "enabled": True,
             # 延迟偏移以秒计，叠加后下限为 0；时间常数按标称值的倍率采样。
-            "joint_delay_offset_range_s": [-0.001, 0.001],
+            "joint_delay_offset_range_s": [-0.002, 0.002],
             "wheel_delay_offset_range_s": [-0.002, 0.002],
             "joint_time_constant_ratio_range": [0.8, 1.2],
             "wheel_time_constant_ratio_range": [0.8, 1.2],
