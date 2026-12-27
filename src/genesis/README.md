@@ -32,12 +32,12 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 | --- | --- | --- |
 | 执行器纯延迟 `*_actuator_delay_s` | 4.776 ms（5 拍） | 0.227 ms（1 拍） |
 | 力矩时间常数 `*_torque_time_constant_s` | 12 ms（0.012 s） | 3.6 ms（0.0036 s） |
-| 堵转力矩 `stall_torque_nm` | 40 N·m | 5.2008 N·m |
-| 空载转速 `no_load_speed_rpm` | 160 rpm | 约 596.4 rpm |
-| 电流对应的力矩上限 `*_force_limit` | 40 N·m | 5 N·m |
+| 堵转力矩 `stall_torque_nm` | 40 N·m | 4.5276 N·m |
+| 空载转速 `no_load_speed_rpm` | 160 rpm | 约 685.1 rpm |
+| 电流对应的力矩上限 `*_force_limit` | 40 N·m | 4.5276 N·m |
 | 力矩倍率 `torque_scale` | 1.0 | 1.0 |
 
-在 `env_cfg.joint_dc_motor` 和 `env_cfg.wheel_dc_motor` 中设置堵转力矩、空载转速和力矩倍率，可使用标量或按 `joint_names` / `wheel_names` 排列的逐关节数值。车轮参数按 15.76 的减速比折算，运行时将空载转速换算为 rad/s，也支持读取旧存档的 `no_load_speed_rad_s`。
+在 `env_cfg.joint_dc_motor` 和 `env_cfg.wheel_dc_motor` 中设置堵转力矩、空载转速和力矩倍率，可使用标量或按 `joint_names` / `wheel_names` 排列的逐关节数值。车轮参数按 13.72 的减速比折算，运行时将空载转速换算为 rad/s，也支持读取旧存档的 `no_load_speed_rad_s`。
 
 `joint_actuator_delay_s` 和 `wheel_actuator_delay_s` 可分别设置。时间常数为 `0` 时，延迟到期后直接施加限幅后的力矩。纯延迟和时间常数都为 `0` 且未配置直流电机参数时，该组使用 Genesis 内置控制。旧存档缺少纯延迟字段时默认为 `0`。
 
@@ -53,6 +53,16 @@ jump、terrain_cross 各自创建实例，不共享奖励 buffer 或回合累计
 训练默认关闭，可将 `obs_cfg.random_delay` 设为 `True`，或使用 `--obs-delay-substeps 1 2` 同时配置范围并开启。
 `--obs-delay` 使用配置范围，`--no-obs-delay` 显式关闭。复位时用新回合的初始观测填充历史，critic 和 `src.genesis.eval` 使用当前拍观测。
 子步观测使用该子步的角速度和机身姿态，以及最近一次发布的 ToF 测距。
+
+### 编码器速度量化
+
+新训练在 `env_cfg.randomization.sensors` 中为 `joint_vel` 和 `wheel_vel` 设置输出轴分辨率 `resolution_rad_s`。
+关节按达妙 12 位速度反馈量化，每格 `90 / 4095` rad/s，2047 码对应静止，量程端点为 ±45 rad/s。
+轮速按 3508 电机轴整数 RPM 取最近值，每格为 `2π / (60 × 13.72)` rad/s。
+
+Actor 在原有白噪声之后量化速度，再进入观测延迟。显式关节 PD 和轮速 P 直接量化当前真值，不额外采样白噪声。
+电机力矩限幅、critic 和奖励仍读取真值。课程强度只缩放噪声，分辨率保持固定。
+关闭传感器或对应通道、将分辨率设为 0、加载缺少该字段的旧配置，均会跳过相应量化。
 
 ### IMU 观测噪声
 
@@ -325,7 +335,12 @@ Jump 共 17 项，以下分值按默认控制周期和缩放系数计算。
 #### 单级跳台
 
 `jump_step_20` 和 `jump_step_40` 分别使用 20 cm 和 40 cm 单级台阶，复用越障的地块、对齐和统计。
-第 12000 轮开启平地跳跃，第 14000 轮两档跳台各获得 10% 的出生采样权重。训练入口默认 20000 轮。
+当前配置第 8000 轮开启平地跳跃，第 10000 轮两档跳台各获得 5% 的出生采样权重。训练入口默认 15000 轮。
+第一次启用平地跳跃或跳台时，runner 在采样前检查 actor 和 critic 的两维模式与四维相位。
+对均值、方差和标准差全为零的列，将标准差设为 `1 - eps`，方差设为其平方，保留全局计数。
+之后沿用 RSL-RL 的在线统计。checkpoint 的 `infos.jump_normalizers_primed` 记录是否已处理。
+行驶与跳跃共用关节动作缩放 0.25 rad 和轮速缩放 30 rad/s。普通行驶时同侧前后电机目标角差限制为 ±1.24 rad。
+跳跃期间按 `jump.buffers.active` 逐环境取消目标角差限位，包含模式信号结束后的收腿和落地阶段。跳跃结束即恢复限位。
 普通复位从关节零位、离地 0.08 m 开始。两档均在台阶前 3–4 m 出生。对齐和助跑时，20 cm 档使用 0.10 m，40 cm 档使用 0.08 m。
 
 训练和自动评估按 `jump.distance_tables` 对前进速度指令线性插值，以 base 到台阶前沿的水平距离触发。
@@ -444,8 +459,10 @@ TensorBoard 在 `terrain_cross/platform_ridge_down/reward_<奖励项>` 记录各
 ```
 
 地块共用 `tile_size`，沿 y 排列，行进方向保持 +x；每次构建场景时创建参与类型的所有 `LEVELS`。
-tile 的 `difficulty` 为初始等级。每个待 reset 环境先按权重选类型，再选择该类型的当前目标等级；
-零权重类型不采样，权重无需总和为 1，增加等级数不改变类型比例。
+tile 的 `difficulty` 为初始等级。当前训练配置将每种地形的 `review_probability=0.4` 份额均分给低于目标的等级，
+其余份额给目标等级。例如上台阶目标为 20 cm 时，12、16、20 cm 的采样比例分别为 20%、20%、60%。
+最低等级或单等级仍占该类型的全部份额。零权重类型不采样，增加等级数不改变类型比例。
+旧存档未设置该字段时按 0 处理。使用 `--resume-config current` 续训可采用当前复习比例。
 出生位置叠加地块中心和当地地面高度；高度查询也供 reward、recovery 和 ToF 使用。
 接近所属地块边界时按 timeout 复位，局部 reset 只更新选中环境。
 拼盘中的 plane 使用有限 Box，单地形 `default_terrain_cfg("plane")` 保持无限 Plane。
@@ -456,6 +473,7 @@ tile 的 `difficulty` 为初始等级。每个待 reset 环境先按权重选类
 多 GPU 在调级前汇总完成/成功数，保持相同目标等级；eval 的单地形 `--difficulty` 保持固定。
 TensorBoard 的 `terrain_cross/<地形>/...` 记录该地形所有难度的汇总结果，
 `terrain_curriculum/<地形>/level` 和 `window_completed` 记录目标等级与当前窗口样本数。
+`terrain_curriculum/<地形>/level_<等级>/` 下的 `completed`、`successes` 和 `success_pct` 分别记录每轮完成数、成功数和有样本时的成功率（%）。复习级结果不参与目标级升降判定。
 设置 `curriculum.enabled=False` 可只创建指定 `difficulty` 的固定地形；自动课程每种类型配置一项即可。
 需要覆盖某一块的几何参数时，在该 tile 中添加 `parameters` 字典，其优先于 `difficulty`。
 难度表随配置存档；当前配置要求显式 `preset`，不再迁移 `flat` 或忽略旧字段。

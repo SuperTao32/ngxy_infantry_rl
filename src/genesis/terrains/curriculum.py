@@ -4,7 +4,8 @@ from copy import deepcopy
 
 
 def default_difficulty_curriculum_cfg():
-    return {"enabled": False, "min_completed": 100, "promote_threshold": 0.8, "demote_threshold": 0.2}
+    return {"enabled": False, "min_completed": 100, "promote_threshold": 0.8, "demote_threshold": 0.2,
+            "review_probability": 0.0}
 
 
 class TerrainDifficultyCurriculum:

@@ -38,7 +38,7 @@ class TerrainManager:
             self.config["curriculum"], level_sets,
             {tile["preset"]: tile["difficulty"] for tile in tiles if tile["preset"] in level_sets},
         )
-        # 采样先按地形权重选类型，再按该类型的目标等级选预建地块。
+        # 每个类型预建各等级，出生采样时在类型内分配目标级和复习级的权重。
         variants, self._family_tiles = [], []
         for tile in tiles:
             if self.staged_build and build_weights.get(tile["preset"], 0.0) == 0:
@@ -73,8 +73,8 @@ class TerrainManager:
     def _set_weights(self, weights):
         largest = max(weights)
         self.weights = tuple(weight / largest for weight in weights)
-        if "_weights" in self.__dict__:
-            self._weights.copy_(self._weights.new_tensor(self.weights))
+        if "_centers" in self.__dict__:
+            self._refresh_spawn_tiles()
 
     def _validate_weights(self, values):
         values = {name: float(weight) for name, weight in values.items()}
@@ -137,7 +137,6 @@ class TerrainManager:
 
     def bind_entity(self, entity, *, device, dtype):
         self._centers = torch.tensor(self.centers, device=device, dtype=dtype)
-        self._weights = torch.tensor(self.weights, device=device, dtype=dtype)
         self._difficulty_counts = torch.zeros((2, len(self.tile_types)), device=device, dtype=torch.long)
         self._refresh_spawn_tiles()
         for geometry in self.geometries:
@@ -152,18 +151,29 @@ class TerrainManager:
 
     def sample_spawn_tiles(self, env_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """返回每个环境的 patch 中心 ``[N,2]`` 与扁平 patch 索引 ``[N]``。"""
-        family_indices = (
+        sampled = (
             torch.multinomial(self._weights, len(env_ids), replacement=True)
             if self.is_mixture and len(env_ids) else torch.zeros_like(env_ids, dtype=torch.long)
         )
-        tile_indices = self._spawn_tiles[family_indices]
+        tile_indices = self._spawn_tiles[sampled]
         return self._centers[tile_indices], tile_indices
 
     def _refresh_spawn_tiles(self):
-        indices = [-1 if not lookup else lookup[self.curriculum.levels[name]]
-                   if name in self.curriculum.levels else next(iter(lookup.values()))
-                   for name, lookup in zip(self.sampling_types, self._family_tiles)]
+        """把类型权重拆到可采样地块，reset 只需一次 multinomial。"""
+        review = self.curriculum.config["review_probability"]
+        indices, weights = [], []
+        for name, lookup, weight in zip(self.sampling_types, self._family_tiles, self.weights):
+            if not lookup:  # 未在当前场景构建的类型
+                continue
+            target = self.curriculum.levels.get(name, next(iter(lookup)))
+            lower = [index for level, index in lookup.items() if level < target] if review and len(lookup) > 1 else []
+            indices.append(lookup[target])
+            weights.append(weight * (1.0 - review) if lower else weight)
+            if lower:
+                indices.extend(lower)
+                weights.extend([weight * review / len(lower)] * len(lower))
         self._spawn_tiles = torch.tensor(indices, device=self._centers.device, dtype=torch.long)
+        self._weights = self._centers.new_tensor(weights)
 
     def record_results(self, tiles, finished, success):
         if self.curriculum.enabled:
@@ -183,7 +193,14 @@ class TerrainManager:
                    for index, (name, level) in enumerate(zip(self.tile_types, self.tile_difficulties)) if name != "plane"]
         if self.curriculum.update(results):
             self._refresh_spawn_tiles()
-        return self.curriculum.metrics()
+        metrics = self.curriculum.metrics()
+        for name, level, done, passed in results:
+            prefix = f"terrain_curriculum/{name}/level_{level}"
+            metrics[f"{prefix}/completed"] = float(done)
+            metrics[f"{prefix}/successes"] = float(passed)
+            if done:
+                metrics[f"{prefix}/success_pct"] = 100.0 * passed / done
+        return metrics
 
     def state_dict(self):
         return self.curriculum.state_dict()

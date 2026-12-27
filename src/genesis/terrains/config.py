@@ -85,6 +85,9 @@ def _validate_terrain_cfg(config):
         errors.append("curriculum.min_completed must be a positive integer")
     if not 0 <= curriculum["demote_threshold"] < curriculum["promote_threshold"] <= 1:
         errors.append("curriculum thresholds must satisfy 0 <= demote < promote <= 1")
+    review = curriculum["review_probability"]
+    if type(review) not in (int, float) or not 0 <= review < 1:
+        errors.append("curriculum.review_probability must be in [0, 1)")
     if curriculum["enabled"] and config["preset"] != "mixture":
         errors.append("terrain curriculum requires preset='mixture'")
     _check_keys(config["subterrain_parameters"], defaults, "subterrain_parameters", errors)

@@ -10,8 +10,7 @@ from assets.robot.gas_spring import GAS_SPRING_COMPONENT_JOINT_NAMES
 from ..motor import FirstOrderDCMotor
 
 
-GAIN_NAMES = ("joint_kp", "joint_kd", "wheel_kd")
-MOTOR_NAMES = (*GAIN_NAMES, "joint_force_limit", "wheel_force_limit")
+MOTOR_NAMES = ("joint_kp", "joint_kd", "wheel_kd", "joint_force_limit", "wheel_force_limit")
 SPRING_NAMES = ("preload_force", "stiffness", "quadratic_stiffness", "damping")
 EXTENDED_GROUPS = ("base_mass", "com_displacement", "motor_strength", "motor_offset", "actuator_response", "gas_spring", "passive_joints", "push")
 
@@ -60,15 +59,6 @@ def default_dynamics_randomization_cfg(*, enabled=False):
             "quadratic_stiffness_range": [1.0, 1.0],
             "damping_range": [1.0, 1.0],
         },
-        "motor_gains": {
-            "enabled": True,
-            "joint_kp_enabled": True,
-            "joint_kd_enabled": True,
-            "wheel_kd_enabled": True,
-            "joint_kp_range": [0.9, 1.1],
-            "joint_kd_range": [0.9, 1.1],
-            "wheel_kd_range": [0.9, 1.1],
-        },
     }
 
 
@@ -87,15 +77,7 @@ class DynamicsRandomizationManager:
             else:
                 self.config[name] = value
         self._validate_range(self.config["friction"]["ratio_range"], "friction.ratio_range")
-        for name in GAIN_NAMES:
-            self._validate_range(self.config["motor_gains"][f"{name}_range"], f"motor_gains.{name}_range")
         self.friction_enabled = self.config["enabled"] and self.config["friction"]["enabled"]
-        self.randomized_gains = tuple(
-            name for name in GAIN_NAMES
-            if self.config["enabled"] and self.config["motor_gains"]["enabled"]
-            and self.config["motor_gains"][f"{name}_enabled"]
-        )
-        self.motor_gains_enabled = bool(self.randomized_gains)
         for name in EXTENDED_GROUPS:
             setattr(self, f"{name}_enabled", self.config["enabled"] and self.config[name]["enabled"])
         self._validate_range(self.config["base_mass"]["added_mass_range"], "base_mass.added_mass_range", positive=False)
@@ -165,7 +147,6 @@ class DynamicsRandomizationManager:
                 raise ValueError("base mass plus the minimum added mass must remain positive")
         self.nominal_motor_params = {name: motor_params[name].clone() for name in MOTOR_NAMES}
         self.motor_values = {name: value.expand(num_envs, -1).clone() for name, value in self.nominal_motor_params.items()}
-        self.motor_scales = {name: torch.ones_like(self.motor_values[name]) for name in GAIN_NAMES}
         reference = motor_params["joint_kp"]
         self.env_ids = torch.arange(num_envs, device=reference.device)
         self.episode_strength = reference.new_zeros(num_envs)
@@ -320,13 +301,10 @@ class DynamicsRandomizationManager:
     def _randomize_controls(self, env_ids):
         if self.motor_strength_enabled:
             self.motor_strengths[env_ids] = self._sample_scaled(self.config["motor_strength"]["ratio_range"], self.motor_strengths[env_ids], nominal=1.0)
+            for name in MOTOR_NAMES:
+                self._write_motor_param(name, env_ids)
         if self.motor_offset_enabled and not self._motor_offsets_fixed:
             self.motor_offsets[env_ids] = self._sample_scaled(self.config["motor_offset"]["offset_range"], self.motor_offsets[env_ids], nominal=0.0)
-        for name in self.randomized_gains:
-            scales = self.motor_scales[name]
-            scales[env_ids] = self._sample_scaled(self.config["motor_gains"][f"{name}_range"], scales[env_ids], nominal=1.0)
-        for name in MOTOR_NAMES if self.motor_strength_enabled else self.randomized_gains:
-            self._write_motor_param(name, env_ids)
         if self._actuators:
             # 用双精度计算延迟，避免整数拍边界受单精度舍入影响。
             reference = self.episode_strength[env_ids].double()
@@ -354,13 +332,9 @@ class DynamicsRandomizationManager:
         return targets + self.motor_offsets if self.motor_offset_enabled or self._motor_offsets_fixed else targets
 
     def _write_motor_param(self, name, ids):
-        # 所有任务都从根配置的同一标称值采样，任务/模式切换没有电机覆盖接口。
-        applied = self.nominal_motor_params[name].expand(ids.numel(), -1)
-        if name in self.motor_scales:
-            applied = applied * self.motor_scales[name][ids]
         # 同时缩放 PD 增益和力矩限幅，等价于 strength * clip(PD, ±nominal_limit)。
         # Genesis 内置控制与一阶执行器共用相同的逐环境参数。
-        applied = applied * self.motor_strengths[ids]
+        applied = self.nominal_motor_params[name] * self.motor_strengths[ids]
         indices = self.wheel_indices if name.startswith("wheel_") else self.joint_indices
         kwargs = {"envs_idx": ids} if self.batched_dofs else {}
         values = applied.contiguous() if self.batched_dofs else applied[0]
@@ -381,7 +355,6 @@ class DynamicsRandomizationManager:
             "com_displacement_m": self.com_displacement[env_idx, 0].detach().clone(),
             "motor_strength": self.motor_strengths[env_idx, 0].detach().clone(),
             "joint_motor_offsets_rad": self.motor_offsets[env_idx].detach().clone(),
-            **{f"{name}_scale": value[env_idx].detach().clone() for name, value in self.motor_scales.items()},
             **{f"gas_spring_{name}_scale": value[env_idx].detach().clone() for name, value in self.gas_spring_scales.items()},
             **{f"gas_spring_{name}": value[env_idx].detach().clone() for name, value in self.gas_spring_values.items()},
             "passive_joint_names": self.passive_joint_names,

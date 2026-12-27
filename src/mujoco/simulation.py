@@ -281,12 +281,14 @@ class MujocoSimulation:
             ) if motor_cfg is not None or time_constant or delay else None
             self._motors.append(model)
 
-    def motor_targets(self, actions):
+    def motor_targets(self, actions, *, jump_active=False):
         leg, wheel = actions.split((self.num_joints, self.num_wheels), dim=-1)
         joint_targets = self.default_joint_pos + leg * self.env_cfg["joint_pos_scale"] + self._motor_offsets
-        joint_targets = constrain_leg_targets(
-            joint_targets, self.leg_front_joint_indices, self.leg_rear_joint_indices, self.max_motor_separation,
-        )
+        # 跳跃回放使用完整的活动状态，one-hot 在落地前已清零。
+        if not jump_active:
+            joint_targets = constrain_leg_targets(
+                joint_targets, self.leg_front_joint_indices, self.leg_rear_joint_indices, self.max_motor_separation,
+            )
         return joint_targets, wheel * self.env_cfg["wheel_vel_scale"]
 
     def sample_motor_torques(self, enabled):
@@ -296,8 +298,8 @@ class MujocoSimulation:
             self.data.qfrc_applied[self.motor_dofs] = 0.0
         return _row(self.data.qfrc_applied[self.motor_dofs])
 
-    def _apply_control(self, actions):
-        self.target_joint_pos, self.target_wheel_vel = self.motor_targets(actions)
+    def _apply_control(self, actions, *, jump_active):
+        self.target_joint_pos, self.target_wheel_vel = self.motor_targets(actions, jump_active=jump_active)
         joint_pos = _row(self.data.qpos[self.leg_qpos])
         joint_vel, wheel_vel = _row(self.data.qvel[self.motor_dofs]).split((self.num_joints, self.num_wheels), dim=-1)
         joint_ref = self.joint_kp * (self.target_joint_pos - joint_pos) - self.joint_kd * joint_vel
@@ -344,7 +346,7 @@ class MujocoSimulation:
         self._update_observations()
 
     @torch.inference_mode()
-    def step(self, actions, *, after_motor_control=None):
+    def step(self, actions, *, after_motor_control=None, jump_active=False):
         if not actions.isfinite().all():
             raise ValueError("Actor 输出包含非有限值")
         self.actions.copy_(actions)
@@ -352,7 +354,7 @@ class MujocoSimulation:
         if queue is not None:
             queue.enqueue(self.actions)
         for substep in range(1, self.substeps + 1):
-            self._apply_control(self.actions if queue is None else queue.advance())
+            self._apply_control(self.actions if queue is None else queue.advance(), jump_active=jump_active)
             if after_motor_control is not None:
                 after_motor_control()
             previous_time = self.data.time

@@ -162,7 +162,7 @@ def get_cfg(*, standing_height_m=STANDING_HEIGHT_M, max_height_m=MAX_BASE_HEIGHT
         }
         config["terrains"][name]["commands"].update(
             {
-                "lin_vel_range": [1.5, 2.5],
+                "lin_vel_range": [1.5, 2.0],
                 "ang_vel_range": [0.0, 0.0],
                 "base_height_range": [max_height_m, max_height_m],
                 "standing_probability": 0.25,  # 保持最高目标高度，抽到停车时整回合不给前进指令。

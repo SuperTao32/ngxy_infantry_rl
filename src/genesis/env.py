@@ -1118,7 +1118,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         else:
             joint_pos = self.robot.get_dofs_position(self.joints_dof_idx)
             joint_vel = self.robot.get_dofs_velocity(self.joints_dof_idx)
-            tau_ref = self.joint_kp * (self.target_joint_pos - joint_pos) - self.joint_kd * joint_vel
+            feedback = self.sensor_noise.quantize_velocity("joint_vel", joint_vel)
+            tau_ref = self.joint_kp * (self.target_joint_pos - joint_pos) - self.joint_kd * feedback
             torque = self._joint_motor.compute(tau_ref, joint_vel, self.joint_force_limit, strength=self.domain_rand.motor_strengths)
             self.robot.control_dofs_force(torque, self.joints_dof_idx)
 
@@ -1126,7 +1127,8 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
             self.robot.control_dofs_velocity(self.target_wheel_vel, self.wheels_dof_idx)
         else:
             wheel_vel = self.robot.get_dofs_velocity(self.wheels_dof_idx)
-            tau_ref = self.wheel_kd * (self.target_wheel_vel - wheel_vel)
+            feedback = self.sensor_noise.quantize_velocity("wheel_vel", wheel_vel)
+            tau_ref = self.wheel_kd * (self.target_wheel_vel - feedback)
             torque = self._wheel_motor.compute(tau_ref, wheel_vel, self.wheel_force_limit, strength=self.domain_rand.motor_strengths)
             self.robot.control_dofs_force(torque, self.wheels_dof_idx)
 

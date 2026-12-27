@@ -10,7 +10,6 @@ import math
 
 import torch
 
-
 GYRO_ERROR_KEYS = ("gyro_noise", "gyro_bias", "gyro_random_walk")
 IMU_ERROR_KEYS = (*GYRO_ERROR_KEYS, "gravity_noise")
 ENCODER_CHANNELS = ("joint_pos", "joint_vel", "wheel_vel")
@@ -27,14 +26,17 @@ def default_sensor_randomization_cfg(*, enabled=False):
         "tof": default_tof_randomization_cfg(),
         "imu": {
             # gyro_bias 可用标量、三轴固定值或按环境、按轴采样的 [min, max]（rad/s）。
-            "gyro_noise": 0.1, "gyro_bias": [-0.005, 0.005], "gyro_random_walk": 0.00001,
+            "gyro_noise": 0.1,
+            "gyro_bias": [-0.005, 0.005],
+            "gyro_random_walk": 0.00001,
             # actor 重力投影的高斯白噪声标准差，可用标量或 XYZ 三轴值。
             "gravity_noise": 0.05,
         },
-        "joint_pos": {"enabled": True, "std": 0.1},
-        "joint_vel": {"enabled": True, "std": 0.5},
-        "wheel_vel": {"enabled": True, "std": 1.0},
+        "joint_pos": {"enabled": True, "std": 0.001},
+        "joint_vel": {"enabled": True, "std": 0.05, "resolution_rad_s": 0.0},
+        "wheel_vel": {"enabled": True, "std": 0.5, "resolution_rad_s": 0.0},
     }
+
 
 def default_tof_randomization_cfg():
     """测距和位置用米，安装角用度；范围按环境/传感器/轴独立采样。"""
@@ -45,6 +47,8 @@ def default_tof_randomization_cfg():
         "position_range_m": [[-0.005, 0.005] for _ in range(3)],
         "rotation_range_deg": [[-2.0, 2.0] for _ in range(3)],
     }
+
+
 # 配置解析：合并旧配置、检查形状/单位范围，不分配运行时 Tensor。
 
 
@@ -106,6 +110,8 @@ def resolve_sensor_randomization_cfg(config=None):
     _validate_imu_config(cfg["imu"])
     for name in ENCODER_CHANNELS:
         _validate_finite(cfg[name]["std"], f"sensors.{name}.std", nonnegative=True)
+    for name in ("joint_vel", "wheel_vel"):
+        _validate_finite(cfg[name]["resolution_rad_s"], f"sensors.{name}.resolution_rad_s", nonnegative=True)
     return cfg
 
 
@@ -176,6 +182,22 @@ class SensorRandomizationManager:
     def bind(self, true_values):
         self.measurements = {name: torch.empty_like(true_values[name]) for name in ENCODER_CHANNELS}
 
+    def quantize_velocity(self, name, velocity):
+        """Actor 和显式控制器共用速度分辨率，课程仅缩放随机噪声。"""
+        channel = self.config[name]
+        step = channel["resolution_rad_s"]
+        if not (self.config["enabled"] and channel["enabled"] and step):
+            return velocity
+        # 达妙默认每 rad/s 为 45.5 格，乘倒数可避免正满量程除法舍入到前一码。
+        ticks = velocity * (1.0 / step)
+        if name == "joint_vel":
+            # 达妙截断编码、2047 码对零，原始码 0 和 4095 保留满量程。
+            ticks.add_(0.5).floor_()
+            ticks.masked_fill_(ticks <= -2047, -2047.5).clamp_max_(2047.5)
+        else:
+            ticks.round_()
+        return ticks.mul_(step)
+
     def update(self, true_values, env_ids=None):
         selected = slice(None) if env_ids is None else env_ids
         for name, measured in self.measurements.items():
@@ -183,6 +205,8 @@ class SensorRandomizationManager:
             channel = self.config[name]
             if self.strength and channel["enabled"] and channel["std"]:
                 truth = truth + torch.randn_like(truth) * (channel["std"] * self.strength)
+            if name in ("joint_vel", "wheel_vel"):
+                truth = self.quantize_velocity(name, truth)
             measured[selected] = truth
 
     # IMU：重力投影直接加噪，陀螺仪参数在绑定或课程变化时同步到后端。
@@ -203,10 +227,7 @@ class SensorRandomizationManager:
             value = self.config["imu"][key]
             if key == "gyro_bias" and self._gyro_bias_range is not None:
                 value = 0.0  # 绑定后由每个环境的重置采样提供。
-            result[key] = (
-                [self.strength * item for item in value]
-                if isinstance(value, (tuple, list)) else self.strength * value
-            )
+            result[key] = [self.strength * item for item in value] if isinstance(value, (tuple, list)) else self.strength * value
         return result
 
     def bind_imu(self, imu):
@@ -297,8 +318,7 @@ class ToFRandomization:
         return torch.where(clean < tof_cfg["max_range_m"], measured, clean)
 
     def _sample_episode_errors(self, selected, scale):
-        for buffer, name in ((self.bias, "bias_range_m"), (self.position, "position_range_m"),
-                             (self.rotation_deg, "rotation_range_deg")):
+        for buffer, name in ((self.bias, "bias_range_m"), (self.position, "position_range_m"), (self.rotation_deg, "rotation_range_deg")):
             bounds = buffer.new_tensor(self.cfg[name])
             low, high = bounds[..., 0], bounds[..., 1]
             if scale and torch.any(high != low):
@@ -312,7 +332,12 @@ class ToFRandomization:
         half = torch.deg2rad(self.rotation_deg[selected]) / 2
         cr, cp, cy = half.cos().unbind(-1)
         sr, sp, sy = half.sin().unbind(-1)
-        self.rotation_quat[selected] = torch.stack((
-            cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy,
-            cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy,
-        ), dim=-1)
+        self.rotation_quat[selected] = torch.stack(
+            (
+                cr * cp * cy + sr * sp * sy,
+                sr * cp * cy - cr * sp * sy,
+                cr * sp * cy + sr * cp * sy,
+                cr * cp * sy - sr * sp * cy,
+            ),
+            dim=-1,
+        )

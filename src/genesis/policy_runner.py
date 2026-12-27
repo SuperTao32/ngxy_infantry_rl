@@ -9,8 +9,40 @@ import torch
 from rsl_rl.utils import check_nan
 
 from .tools.run_utils import load_runner_class
+from .tasks.jump.config import MODE_NAMES
+from .tasks.jump.phase import PHASE_ENCODING_DIM
 from .tasks.terrain_cross.metrics import success_layout
+from .terrains.registry import JUMP_STEPS
 from .terrains.stages import active_terrain_types, terrain_weights_at_iteration
+
+
+def _prime_jump_columns(normalizer, components):
+    """给从未激活的跳跃列设置单位尺度，保留已有观测统计和全局样本数。"""
+    if isinstance(normalizer, torch.nn.Identity):
+        return True
+    # 从零开始且一开始就启用跳跃时，首批 update 会完全覆盖初值，下一轮再检查。
+    if normalizer.count.item() == 0:
+        return False
+    offset = 0
+    fields = {}
+    for name, values in components.items():
+        width = values.shape[-1]
+        fields[name] = slice(offset, offset + width)
+        offset += width
+    commands, phase = fields["commands"], fields["jump_phase"]
+    if (commands.stop - commands.start != 3 + len(MODE_NAMES) or commands.stop != phase.start
+            or phase.stop - phase.start != PHASE_ENCODING_DIM or offset != normalizer._mean.shape[-1]):
+        raise ValueError("Jump observation layout does not match the policy normalizer")
+    columns = slice(commands.stop - len(MODE_NAMES), phase.stop)
+    mean = normalizer._mean[..., columns]
+    var = normalizer._var[..., columns]
+    std = normalizer._std[..., columns]
+    unused = (mean == 0) & (var == 0) & (std == 0)
+    # RSL-RL 使用 std + eps 作分母，下一批又通过 var 重算 std。
+    scale = 1.0 - normalizer.eps
+    var.masked_fill_(unused, scale**2)
+    std.masked_fill_(unused, scale)
+    return True
 
 
 class PolicyRunner(load_runner_class()):
@@ -18,7 +50,20 @@ class PolicyRunner(load_runner_class()):
         self.workers = workers
         self.terrain_env_factory = terrain_env_factory
         self._terrain_cross_state = {}
+        self._jump_normalizers_primed = False
         super().__init__(env, deepcopy(train_cfg), *args, **kwargs)
+
+    def _prepare_jump_normalizers(self):
+        if self._jump_normalizers_primed:
+            return
+        terrain = self.env.terrain
+        if self.env.jump.config["probability"] <= 0 and not any(
+            name in JUMP_STEPS and weight > 0 for name, weight in zip(terrain.sampling_types, terrain.weights)
+        ):
+            return
+        actor_ready = _prime_jump_columns(self.alg.actor.obs_normalizer, self.env.obs_components)
+        critic_ready = _prime_jump_columns(self.alg.critic.obs_normalizer, self.env.critic_obs_components)
+        self._jump_normalizers_primed = actor_ready and critic_ready
 
     def _environment_state(self):
         state = self.env.training_state_dict()
@@ -59,9 +104,7 @@ class PolicyRunner(load_runner_class()):
         return True
 
     def learn(self, num_learning_iterations, init_at_random_ep_len=False):
-        if self.terrain_env_factory is None:
-            return super().learn(num_learning_iterations, init_at_random_ep_len)
-        # 沿用 RSL-RL 的采样、更新和日志顺序；仅在完整 PPO 更新之间插入场景切换。
+        # 分阶段建场和一次性建场共用采样前的跳跃归一化检查。
         if init_at_random_ep_len:
             self.env.episode_length_buf = torch.randint_like(self.env.episode_length_buf, high=int(self.env.max_episode_length))
         obs = self.env.get_observations().to(self.device)
@@ -82,10 +125,11 @@ class PolicyRunner(load_runner_class()):
             if groups:
                 self.logger.writer.add_custom_scalars(success_layout(sorted(groups)))
         for it in range(start_it, total_it):
-            if self._rebuild_terrain_scene(it):
+            if self.terrain_env_factory is not None and self._rebuild_terrain_scene(it):
                 obs = self.env.get_observations().to(self.device)
             start = time.time()
             with torch.inference_mode():
+                self._prepare_jump_normalizers()
                 for _ in range(self.cfg["num_steps_per_env"]):
                     actions = self.alg.act(obs)
                     obs, rewards, dones, extras = self.env.step(actions.to(self.env.device))
@@ -123,7 +167,8 @@ class PolicyRunner(load_runner_class()):
         self.cfg["multi_gpu"] = dict(global_rank=workers.rank, local_rank=workers.local_rank, world_size=workers.world_size)
 
     def save(self, path, infos=None):
-        infos = {**(infos or {}), "infantry_env": self._environment_state()}
+        infos = {**(infos or {}), "infantry_env": self._environment_state(),
+                 "jump_normalizers_primed": self._jump_normalizers_primed}
         return super().save(path, infos)
 
     def load(self, path, load_cfg=None, strict=True, map_location=None, *, restore_reward_scales=True):
@@ -134,6 +179,7 @@ class PolicyRunner(load_runner_class()):
                     if buffer.is_inference():
                         setattr(module, name, buffer.clone())
         infos = super().load(path, load_cfg=load_cfg, strict=strict, map_location=map_location) or {}
+        self._jump_normalizers_primed = bool(infos.get("jump_normalizers_primed", False))
         # 环境和 GRU 的运行时缓存也可能来自上一次 rollout；优化器加载仍在普通模式执行。
         with torch.inference_mode():
             if load_cfg is None or load_cfg.get("iteration", True):

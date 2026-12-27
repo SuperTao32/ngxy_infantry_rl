@@ -91,6 +91,10 @@ def get_train_cfg(exp_name: str) -> dict:
 
 def get_env_cfg() -> dict:
     """机器人、控制、重置和终止参数。"""
+    randomization = default_randomization_cfg(dynamics_enabled=True, sensors_enabled=True)
+    # 输出轴速度反馈：达妙 ±45 rad/s 的 12 位编码，3508 电机轴整数 RPM。
+    randomization["sensors"]["joint_vel"]["resolution_rad_s"] = 90.0 / 4095
+    randomization["sensors"]["wheel_vel"]["resolution_rad_s"] = math.tau / (60 * WHEEL_REDUCTION_RATIO)
     return {
         # 机器人模型、自由度与关节命名。
         "num_actions": 6,
@@ -154,7 +158,10 @@ def get_env_cfg() -> dict:
         # 当前阶段参与训练的类型预建各等级；类型随课程切换，等级按成功率升降。
         "terrain": {
             **default_terrain_cfg("mixture"),
-            "curriculum": {"enabled": True, "min_completed": 100, "promote_threshold": 0.95, "demote_threshold": 0.1},
+            "curriculum": {
+                "enabled": True, "min_completed": 100, "promote_threshold": 0.95, "demote_threshold": 0.1,
+                "review_probability": 0.4,  # 有更低等级时，在该类型内均分复习份额。
+            },
             "tiles": [
                 {"preset": "plane", "difficulty": 0, "weight": 1.0},
                 {"preset": "slope_up", "difficulty": 0, "weight": 0.0},
@@ -168,7 +175,7 @@ def get_env_cfg() -> dict:
                 {"preset": "platform_ridge_up", "difficulty": 0, "weight": 0.0},
             ],
         },
-        "randomization": default_randomization_cfg(dynamics_enabled=True, sensors_enabled=True),
+        "randomization": randomization,
         # 接触判定阈值；基座与腿部共用 base_contact 阈值、奖励和终止计时。
         "wheel_contact_force_threshold": 1.0,
         "base_contact_force_threshold": 1.0,
@@ -457,17 +464,6 @@ def get_curriculum_cfg() -> dict:
                 "name": "rand2",
                 "start_iteration": 4500,
                 "targets": {
-                    "recovery": {"probability": 0.30},
-                    "tracking_gate": {
-                        "height_full_error": 0.01,
-                        "height_zero_error": 0.03,
-                        "attitude_full_angle_deg": 0.5,
-                        "attitude_zero_angle_deg": 2.0,
-                        "floor": 0.05,
-                    },
-                    "reward_scales": {
-                        "standing_drift": -10.0,
-                    },
                     "domain_rand": {
                         "strength": 0.7,
                     },
@@ -481,7 +477,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "terrain_cross",
-                "start_iteration": 6000,
+                "start_iteration": 5500,
                 "targets": {
                     "tof": {"enabled": USE_TOF},
                     "terrain_weights": {
@@ -505,7 +501,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "jump",
-                "start_iteration": 8000,
+                "start_iteration": 6500,
                 "targets": {
                     "jump": {"probability": 0.25},
                 },
@@ -518,10 +514,9 @@ def get_curriculum_cfg() -> dict:
                     "terrain_weights": {
                         "plane": 0.55,
                         "stairs": 0.05,
-                        "stairs_up": 0.05,
+                        "stairs_up": 0.1,
                         "slope_up": 0.05,
                         "slope_down": 0.05,
-                        "platform_ridge_up": 0.05,
                         "platform_ridge_down": 0.1,
                         "jump_step_20": 0.05,
                         "jump_step_40": 0.05,
