@@ -6,7 +6,7 @@ import math
 import torch
 
 from .buffers import JumpBuffers
-from .config import MODE_NAMES
+from .config import MODE_NAMES, get_reward_cfg
 from .height_reference import resolve_height_profile, sample_height_reference
 from .phase import resolve_input_durations, validate_phase_durations
 from .rewards import JumpRewards
@@ -17,6 +17,9 @@ class Jump:
     def __init__(self, env, config):
         self.env = env
         self.config = deepcopy(config)
+        if env.evaluation:
+            # 回放旧策略时仅补齐缺失的奖励参数，保留存档的指令和权重。
+            self.config = get_reward_cfg() | self.config
         self.metrics = TaskMetrics(env.device, MODE_NAMES)
         self.apply_curriculum({"probability": self.config["probability"]})
         self.phase_durations = validate_phase_durations(self.config["jump_phase_durations_s"])

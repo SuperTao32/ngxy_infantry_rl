@@ -508,7 +508,7 @@ def get_curriculum_cfg() -> dict:
             },
             {
                 "name": "jump_steps",
-                "start_iteration": 10000,
+                "start_iteration": 9000,
                 "targets": {
                     # 继承普通越障权重与平地跳跃概率，单独分配两种跳台。
                     "terrain_weights": {

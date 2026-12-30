@@ -17,16 +17,15 @@ class JumpBuffers:
         self.min_upright_cos = math.cos(math.radians(config["jump_max_tilt_deg"]))
         self.base_bottom_offset_m = float(config["base_bottom_offset_m"])
         margin = float(config["clearance_margin_m"])
-        if not (0 <= self.base_bottom_offset_m < math.inf and 0 < margin < math.inf
-                and 0 <= config["clearance_excess_buffer_m"] < math.inf):
-            raise ValueError("Jump requires a positive clearance margin and nonnegative bottom offset and excess buffer")
+        if not (0 <= self.base_bottom_offset_m < math.inf and 0 < margin < math.inf):
+            raise ValueError("Jump requires a positive clearance margin and nonnegative bottom offset")
         self.mode_clearances = env.commands.new_tensor([height + margin for height in MODE_HEIGHTS])
 
         bool_names = (
             "active", "was_active", "just_completed", "has_taken_off", "has_landed",
-            "success_seen", "failure_seen", "landing_support", "rebound_seen",
+            "success_seen", "failure_seen", "landing_support", "rebound_seen", "airtime_ended",
         )
-        long_names = ("elapsed_steps", "mode", "start_step")
+        long_names = ("elapsed_steps", "mode", "start_step", "airtime_steps")
         float_names = (
             "height_reference", "forward_velocity", "ground_height", "clearance_target",
             "jump_base_height", "clearance",
@@ -115,6 +114,12 @@ class JumpBuffers:
         self.takeoff_contact_vertical_velocity.copy_(torch.where(supporting, velocity[:, 2], self.takeoff_contact_vertical_velocity))
         self.takeoff_contact_height.copy_(torch.where(supporting, self.jump_base_height, self.takeoff_contact_height))
         self.takeoff_gate.copy_(supporting & (self.elapsed_steps < self.takeoff_steps))
+
+        # 早期反馈从双轮真正离地开始，独立于 2 cm 资格门。首次触地后锁存，反弹不补时。
+        free = self.active & body_clear & ~wheel_touching.any(dim=1) & (self.takeoff_contact_vertical_velocity > 0.0)
+        self.airtime_ended.logical_or_((self.airtime_steps > 0) & ~free)
+        self.airtime_steps.copy_(torch.where(free & ~self.airtime_ended, self.airtime_steps + 1, 0))
+
         takeoff = self.active & airborne & body_clear & ~self.has_taken_off & (self.takeoff_contact_vertical_velocity > 0.0)
         # 支撑末拍的 base 速度受蹬伸影响。用首次双轮离地帧的同拍高度、速度折算回末次支撑高度。
         rise = self.jump_base_height - self.takeoff_contact_height
@@ -149,7 +154,7 @@ class JumpBuffers:
         self.takeoff_gate.mul_(valid)
         self.flight_gate.mul_(valid)
         # flight_gate 仅在向上离地后、首次触地前且未失稳时开启。
-        self.jump_reward_state.update(self.flight_gate > 0.5, self.clearance, self.was_active & ~valid)
+        self.jump_reward_state.update(self.flight_gate > 0.5, self.clearance, self.jump_base_height, self.was_active & ~valid)
         # 平地看净空，跳台必须在本次起跳后落稳，和 TerrainCross 共用结果。
         succeeded = self.was_active & self.clearance_reached() & valid
         step_jump = getattr(env.terrain_cross, "step_jump", None)
