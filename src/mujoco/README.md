@@ -72,6 +72,10 @@
 
 用 `--scene rmuc2027` 加载完整场地，底盘从红方 B 洞中心前方 0.8 m 处沿 +X 方向出发。场地保留两侧的坡道、台阶、围挡、发射舱和六个通道。ToF 测距使用场地碰撞面。
 
+中央高地东西两侧入口默认使用 `--highland-collision box`。助跑区末段、20 cm 高的首级台面、35 cm 高的凸沿和 30 cm 高的落地区分别用 Box 碰撞体。正面首级进深 80 cm，凸沿宽 15 cm。首级两端的斜切部分用凸棱柱贴合外观。加载时移除对应的高度场碰撞分块，原始外观和其他区域保持不变。
+
+在同一条命令后追加 `--highland-collision hfield` 可切回原始高度场做对照。两种模式下，车轮接触和 ToF 都使用选定的碰撞面。
+
 ```bash
 .venv/bin/python -m src.mujoco -e rand_ng_v5 --version 2 --checkpoint 9500 \
   --scene rmuc2027 --command 0.4 0 0.08

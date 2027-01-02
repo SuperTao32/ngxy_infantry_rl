@@ -46,6 +46,7 @@ def _parser(templates):
     checkpoints.add_argument("--checkpoint-path", type=Path, help="指定 .pt 文件，同目录需要 cfgs.pkl")
     parser.add_argument("--scene", choices=("flat", "stairs_up", "rmuc2027"), default="flat", help="平地、20 cm 单级上台阶或 RMUC2027 场地")
     parser.add_argument("--tunnel-height", type=float, help="RMUC2027 红方 B 洞净高（m），默认 0.25")
+    parser.add_argument("--highland-collision", choices=("box", "hfield"), help="RMUC2027 中央高地入口碰撞体，默认 box，hfield 使用原高度场")
     parser.add_argument("--no-vis", action="store_true", help="无窗口运行")
     parser.add_argument("--steps", type=int, help="执行的策略周期数。无窗口模式默认只做一次静态推理")
     parser.add_argument("--seed", type=int, default=42)
@@ -137,6 +138,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.tunnel_height is not None and args.scene != "rmuc2027":
         parser.error("--tunnel-height 需要 --scene rmuc2027")
+    if args.highland_collision is not None and args.scene != "rmuc2027":
+        parser.error("--highland-collision 需要 --scene rmuc2027")
     if args.steps is not None and args.steps < 0:
         parser.error("--steps 必须大于等于 0")
     try:
@@ -170,6 +173,7 @@ def main(argv=None):
         env = MujocoSimulation(
             model_path, env_cfg, obs_cfg, configs["command_cfg"], scene=args.scene,
             tunnel_height=args.tunnel_height if args.tunnel_height is not None else B_RED_CLEARANCE,
+            highland_collision=args.highland_collision or "box",
             tof_observation_enabled=_tof_observation_enabled(configs, saved),
         )
         policy = _load_policy(saved, env, configs["train_cfg"])

@@ -44,6 +44,7 @@ class MujocoSimulation:
 
     def __init__(
         self, model_path, env_cfg, obs_cfg, command_cfg, *, tof_observation_enabled=False, scene="flat", tunnel_height=B_RED_CLEARANCE,
+        highland_collision="box",
     ):
         self.scene = scene
         self.env_cfg, self.obs_cfg = env_cfg, obs_cfg
@@ -56,7 +57,7 @@ class MujocoSimulation:
 
         self.standing_height = float(env_cfg.get("standing_height_m", 0.08))
         self.reset_height = float(env_cfg.get("reset_height_m", self.standing_height))
-        self.model = self._load_model(model_path, tunnel_height)
+        self.model = self._load_model(model_path, tunnel_height, highland_collision)
         self.data = mujoco.MjData(self.model)
         self.base = self.model.body(env_cfg.get("base_link_name", "base_link")).id
         base_joint = self.model.body_jntadr[self.base]
@@ -126,7 +127,7 @@ class MujocoSimulation:
         self.place(self.model.qpos0)
         self.set_observation_delay_enabled(obs_cfg.get("random_delay", False))
 
-    def _load_model(self, model_path, tunnel_height):
+    def _load_model(self, model_path, tunnel_height, highland_collision):
         spec = mujoco.MjSpec.from_file(str(model_path))
         spec.option.timestep = PHYSICS_DT
         spec.option.gravity[:] = (0.0, 0.0, -float(self.env_cfg.get("gravity_magnitude", 9.81)))
@@ -153,7 +154,7 @@ class MujocoSimulation:
                 rgba=(0.32, 0.34, 0.36, 1.0), friction=(1.0, 0.01, 0.01),
             )
         elif self.scene == "rmuc2027":
-            field = load_field(tunnel_height)
+            field = load_field(tunnel_height, highland_collision=highland_collision)
             spec.attach(field, frame=spec.worldbody.add_frame(), prefix="")
             base = spec.body(self.env_cfg.get("base_link_name", "base_link"))
             base.pos[:] = (*B_RED_SPAWN_XY, self.reset_height)

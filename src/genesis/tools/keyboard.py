@@ -27,7 +27,7 @@ class KeyboardCommand:
             ))
         for name, key, amount in (
             ("stop", Key.SPACE, 0), ("reset", Key.BACKSPACE, 0),
-            ("jump", Key.J, 0), ("recovery", Key.R, 0),
+            ("jump", Key.J, 0), ("recovery", Key.K, 0),  # R 留给 Genesis 原生录像。
             ("jump_mode", Key._1, 0), ("jump_mode", Key._2, 1),
         ):
             bindings.append(Keybind(

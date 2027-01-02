@@ -1,7 +1,9 @@
 """评估入口：支持键盘控制 locomotion、jump 和 recovery。"""
 
 import argparse
+from contextlib import nullcontext
 from copy import deepcopy
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -11,6 +13,16 @@ from .motor import add_actuator_delay_arguments, apply_actuator_delay_arguments
 from .robust.randomization_config import add_randomization_arguments, apply_randomization_arguments
 from .terrains import TERRAIN_PRESETS, default_terrain_cfg, resolve_terrain_cfg
 from .tools.run_utils import load_run_configs, resolve_checkpoint, resolve_run_dir
+
+
+def video_writer(path, fps):
+    if path is None:
+        return nullcontext()
+    import imageio.v2 as imageio
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"[eval] recording: {path} ({fps} fps)")
+    return imageio.get_writer(path, format="FFMPEG", fps=fps, codec="libx264")
 
 
 def main(argv=None):
@@ -29,10 +41,22 @@ def main(argv=None):
     parser.add_argument("--control", choices=("manual", "auto"),
                         help="default: manual with viewer, auto without viewer")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--record", nargs="?", const="", metavar="PATH",
+                        help="record a tracking camera to MP4 (default: records/eval_<timestamp>.mp4)")
+    parser.add_argument("--record-fps", type=int, default=30, help="video frames per simulated second (default: 30)")
     add_randomization_arguments(parser, evaluation=True)
     add_action_delay_argument(parser)
     add_actuator_delay_arguments(parser)
     args = parser.parse_args(argv)
+    video_path = None
+    if args.record is not None:
+        video_path = Path(args.record or f"records/eval_{datetime.now():%Y%m%d_%H%M%S}.mp4")
+        if video_path.suffix.lower() != ".mp4":
+            parser.error("--record path must end in .mp4")
+        if args.output and args.output.resolve() == video_path.resolve():
+            parser.error("--record and --output must use different paths")
+    if args.record_fps < 1:
+        parser.error("--record-fps must be positive")
     if args.steps is not None and args.steps < 1:
         parser.error("--steps must be positive")
     if not args.vis and args.steps is None:
@@ -57,6 +81,8 @@ def main(argv=None):
         parser.error(str(exc))
     if configs.get("framework") != FRAMEWORK:
         parser.error(f"Evaluation requires a {FRAMEWORK} environment config")
+    if video_path and args.record_fps * configs["env_cfg"].get("control_dt", 0.01) > 1:
+        parser.error("--record-fps cannot exceed the policy control rate")
     import torch
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     state = (saved.get("infos") or {}).get("infantry_env", {})
@@ -76,12 +102,13 @@ def main(argv=None):
         env = env_class(
             1, **env_kwargs(configs), evaluation=True, initial_training_iteration=iteration,
             steps_per_iteration=configs["train_cfg"]["num_steps_per_env"], show_viewer=args.vis,
+            record_video=video_path is not None,
         )
         runner = PolicyRunner(env, configs["train_cfg"], None, device=str(gs.device))
         runner.load(str(checkpoint), load_cfg=dict(actor=True, critic=True, optimizer=False, iteration=False, rnd=False), map_location=str(gs.device))
         policy = runner.get_inference_policy(device=str(gs.device))
         print(f"[eval] checkpoint: {checkpoint}; terrain: {args.terrain}; control: {control}")
-        with torch.inference_mode():
+        with torch.inference_mode(), video_writer(video_path, args.record_fps) as writer:
             policy.reset()
             obs = env.reset()
             keyboard = None
@@ -89,12 +116,15 @@ def main(argv=None):
                 from .tools.keyboard import KeyboardCommand
                 keyboard = KeyboardCommand(env)
                 print("[eval] arrows=vx/wz, PgUp/PgDn=height, Space=stop, Backspace=reset, Enter=focus")
-                print("[eval] J=restart selected jump, 1/2=JUMP_20/JUMP_40, R=random pose reset/recover (Backspace skips pose pool)")
+                print("[eval] J=restart selected jump, 1/2=JUMP_20/JUMP_40, K=random pose reset/recover (Backspace skips pose pool)")
+                print("[eval] R=start viewer recording, press R again to stop and save before closing the window")
                 if control == "manual":
                     print("[eval] L=drive; continuous simulation, use Backspace to reset")
                 else:
                     print("[eval] special terrains own commands; keyboard driving is available on plane")
             step = 0
+            frames = 0
+            dt_ms = round(env.dt * 1000)
             while args.steps is None or step < args.steps:
                 if args.vis and not env.scene.viewer.is_alive():
                     break
@@ -106,7 +136,14 @@ def main(argv=None):
                 obs, _, dones, _ = env.step(policy(obs))
                 policy.reset(dones)
                 step += 1
+                # 控制周期是整数毫秒。按累计仿真时间采样，避免非整除帧率导致回放变速。
+                if writer is not None and frames * 1000 < step * dt_ms * args.record_fps:
+                    rgb, *_ = env.record_camera.render()
+                    writer.append_data(rgb)
+                    frames += 1
         summary = dict(checkpoint=str(checkpoint), terrain=terrain, control=control, steps=step, simulated_seconds=step * env.dt)
+        if frames:
+            summary["video"] = dict(path=str(video_path), fps=args.record_fps, frames=frames)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)

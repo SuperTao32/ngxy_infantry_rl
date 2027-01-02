@@ -75,6 +75,7 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         show_viewer=False,
         *,
         evaluation=False,
+        record_video=False,
         initial_training_iteration=0,
         terrain_build_weights=None,
     ):
@@ -344,6 +345,13 @@ class WheelLegInfantryEnv(LocomotionRewards, EnvironmentConfiguration):
         self.tof_history = ToFHistory(self.tof_distances, self.tof_cfg) if self.tof_cfg["include_in_observation"] else None
         self.true_tof_distances = torch.empty_like(self.tof_distances)
         self.true_tof_history = ToFHistory(self.true_tof_distances, self.tof_cfg) if self.tof_history is not None else None
+
+        # 录像相机须在 build 前注册，独立于可用鼠标调整的 viewer。
+        if record_video:
+            self.record_camera = self.scene.add_camera(
+                res=(1280, 720), pos=(1.0, -1.8, 0.75), lookat=(0.0, 0.0, 0.0), fov=40,
+            )
+            self.record_camera.follow_entity(self.robot)
 
         # build环境
         self.scene.build(n_envs=num_envs)

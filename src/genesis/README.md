@@ -590,9 +590,23 @@ python -m src.genesis.eval --exp-name wheel_leg_infantry
 eval 的可视化窗口支持方向键控制速度/转向、PgUp/PgDn 调整高度、Space 停止，
 `1/2` 选择 `JUMP_20/JUMP_40`（默认 20 cm），手动控制时同步设置对应的助跑高度。`J` 启动所选模式。
 跳跃期间保留起跳时的前向速度，结束后恢复键盘命令；恢复或跳跃期间重复按 `J` 不排队。
-`R` 从 checkpoint 保存的姿态池随机复位并执行 recovery，`Backspace` 跳过姿态池使用普通复位，
-两者均清空策略记忆，且不会修改后续自动复位的课程概率。未配置姿态池时 `R` 输出提示。
+`K` 从 checkpoint 保存的姿态池随机复位并执行 recovery，`Backspace` 跳过姿态池使用普通复位，
+两者均清空策略记忆，且不会修改后续自动复位的课程概率。未配置姿态池时 `K` 输出提示。
 完成起身后回到当前地形的命令。`Enter` 重新聚焦机器人。
+
+在仿真窗口按 `R` 开始录制当前视角，再按一次 `R` 停止并选择 MP4 保存位置，无需启动参数。
+请在关闭窗口或达到步数上限前按第二次 `R`，否则 Genesis 会丢弃未保存的录像。
+
+需要全程自动录像时，追加 `--record`，用独立的 1280×720 跟随相机录制 MP4。鼠标调整窗口视角不影响这份录像。
+默认保存到 `records/eval_<时间戳>.mp4`，也可以指定文件路径。关闭窗口或达到步数上限时完成写入。
+`--record-fps` 默认为 30，按仿真时间采样，不能超过策略控制频率。
+
+```bash
+# 手动控制并录像
+python -m src.genesis.eval -e wheel_leg_infantry --record
+# 无窗口自动评估，默认控制周期下 1000 步对应 10 秒
+python -m src.genesis.eval -e wheel_leg_infantry --no-vis --steps 1000 --record records/demo.mp4 --record-fps 60
+```
 
 当前框架标记为 `ngxy_infantry_v1`，checkpoint 的环境状态保存在 `infos.infantry_env`。
 评估、续训和 ONNX 导出读取 checkpoint 同目录的 `cfgs.pkl`。

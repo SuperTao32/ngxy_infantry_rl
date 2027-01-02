@@ -480,6 +480,12 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/3e/2d/ca050652104bab2cf55e569db2a178b1b61cb041fef28307f2db383f6d9f/imageio-2.37.4-py3-none-any.whl", hash = "sha256:1ab2e22c8debf700f24c3ac43e8f95f3b3a8110c83b93411e97b4b0b2cd1c7e6", size = 318000, upload-time = "2026-07-20T05:26:09.874Z" },
 ]
 
+[package.optional-dependencies]
+ffmpeg = [
+    { name = "imageio-ffmpeg" },
+    { name = "psutil" },
+]
+
 [[package]]
 name = "imageio-ffmpeg"
 version = "0.6.0"
@@ -1879,6 +1885,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "cma" },
     { name = "genesis-world", extra = ["render"] },
+    { name = "imageio", extra = ["ffmpeg"] },
     { name = "matplotlib" },
     { name = "mujoco" },
     { name = "numpy" },
@@ -1896,6 +1903,7 @@ dependencies = [
 requires-dist = [
     { name = "cma", specifier = ">=4.4.4,<5" },
     { name = "genesis-world", extras = ["render"] },
+    { name = "imageio", extras = ["ffmpeg"] },
     { name = "matplotlib" },
     { name = "mujoco" },
     { name = "numpy" },
